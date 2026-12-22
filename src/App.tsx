@@ -31,10 +31,14 @@ import {
   AirDropFile,
   AirDropStatus,
   getNativeAirDropStatus,
+  getNativeSystemStats,
   hasNativeAirDrop,
+  hasNativeSystemStats,
   isNativeFireTv,
   launchNativeApp,
+  NativeSystemStats,
   regenerateNativeAirDropPin,
+  sendNativeMediaCommand,
   setNativeAirDropPinRequired,
   setNativeRedirectEnabled,
   startNativeAirDrop,
@@ -46,6 +50,7 @@ import {
 } from './utils/firetvBridge';
 import { TopBar } from './components/TopBar';
 import { TopShelfContent } from './components/TopShelf';
+import { TopShelfWidgets } from './components/TopShelfWidgets';
 import { AppTile } from './components/AppTile';
 import { ControlCenter } from './components/ControlCenter';
 import { SearchOverlay } from './components/SearchOverlay';
@@ -54,6 +59,9 @@ import { PlayerOverlay } from './components/PlayerOverlay';
 import { ScreensaverOverlay } from './components/ScreensaverOverlay';
 import { FileManagerOverlay } from './components/FileManagerOverlay';
 import { AirDropOverlay } from './components/AirDropOverlay';
+import { OptimizerOverlay } from './components/OptimizerOverlay';
+import { SpeedTestOverlay } from './components/SpeedTestOverlay';
+import { NowPlayingStrip } from './components/NowPlayingStrip';
 import {
   AppInfoModal,
   AppLaunchOverlay,
@@ -114,8 +122,25 @@ export function App() {
   const lastMenuRef = useRef<number>(0);
   const lastHomeRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [catalogApps, setCatalogApps] = useState<TvApp[]>(DEFAULT_APPS);
+  const [systemStats, setSystemStats] = useState<NativeSystemStats | null>(() =>
+    hasNativeSystemStats() ? getNativeSystemStats() : null
+  );
+  const [nowPlaying, setNowPlaying] = useState<{
+    item: FeaturedItem | null;
+    playing: boolean;
+    time: number;
+    duration: number;
+    visible: boolean;
+  }>({
+    item: null,
+    playing: false,
+    time: 0,
+    duration: 0,
+    visible: false,
+  });
   const [airDropStatus, setAirDropStatus] = useState<AirDropStatus>(() => ({
     type: 'status',
     running: false,
@@ -178,6 +203,39 @@ export function App() {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // Sync minimized background media volume and play/pause state
+  useEffect(() => {
+    const v = bgVideoRef.current;
+    if (!v) return;
+    v.volume = Math.max(0, Math.min(1, prefs.volume / 100));
+  }, [prefs.volume, nowPlaying.visible, nowPlaying.item]);
+
+  useEffect(() => {
+    const v = bgVideoRef.current;
+    if (!v || !nowPlaying.visible || !nowPlaying.item?.videoUrl || overlay?.type === 'player') {
+      return;
+    }
+    if (nowPlaying.playing) {
+      v.play().catch(() => {
+        setNowPlaying((prev) => ({ ...prev, playing: false }));
+      });
+    } else {
+      v.pause();
+    }
+  }, [nowPlaying.playing, nowPlaying.visible, nowPlaying.item, overlay?.type]);
+
+  // Periodically refresh real Fire TV RAM / storage / network stats for Top Shelf & Control Center
+  useEffect(() => {
+    if (!hasNativeSystemStats()) return;
+    const poll = () => {
+      const next = getNativeSystemStats();
+      if (next) setSystemStats(next);
+    };
+    poll();
+    const id = window.setInterval(poll, 30_000);
+    return () => window.clearInterval(id);
   }, []);
 
   // Sync native AirDrop receiver state & listen for incoming files even when overlay is closed
@@ -710,6 +768,13 @@ export function App() {
 
   const networkStatus = online ? 'Connected' : 'Offline';
 
+  const optimizerSummary = useMemo(() => {
+    if (!systemStats) return 'RAM & cache cleaner';
+    const gb = systemStats.storageFreeBytes / (1024 * 1024 * 1024);
+    const freeLabel = gb >= 10 ? `${gb.toFixed(0)} GB` : `${gb.toFixed(1)} GB`;
+    return `RAM ${systemStats.ramPercent}% · ${freeLabel} free`;
+  }, [systemStats]);
+
   // Actions
   const handleLaunchApp = useCallback(
     (app: TvApp) => {
@@ -1109,6 +1174,31 @@ export function App() {
             onMoveDown={() => {
               document.getElementById('dock-tile-0')?.focus();
             }}
+            rightSlot={
+              prefs.showTopShelfWidgets ? (
+                <TopShelfWidgets
+                  stats={systemStats}
+                  networkStatus={networkStatus}
+                  airDropStatus={airDropStatus}
+                  accentColor={accentColor}
+                  onOpenOptimizer={() => {
+                    playSelectSound(prefs.focusSounds);
+                    setOverlay({ type: 'optimizer' });
+                  }}
+                  onOpenAirDrop={() => {
+                    playSelectSound(prefs.focusSounds);
+                    setOverlay({ type: 'airdrop' });
+                  }}
+                  onOpenFileManager={(path) => {
+                    playSelectSound(prefs.focusSounds);
+                    setOverlay({ type: 'file-manager', initialPath: path });
+                  }}
+                  onMoveDown={() => {
+                    document.getElementById('dock-tile-0')?.focus();
+                  }}
+                />
+              ) : undefined
+            }
           />
 
           {/* Liquid Glass Dock */}
@@ -1275,6 +1365,8 @@ export function App() {
           networkStatus={networkStatus}
           sleepLabel={sleepLabel}
           airDropRunning={airDropStatus.running}
+          optimizerSummary={optimizerSummary}
+          nowPlayingVisible={nowPlaying.visible}
           onClose={() => setOverlay(null)}
           onSleepNow={() => setOverlay({ type: 'sleep' })}
           onToggleDnd={() => {
@@ -1288,6 +1380,22 @@ export function App() {
           onOpenSwitcher={() => setOverlay({ type: 'switcher' })}
           onOpenScreensaver={() => setOverlay({ type: 'screensaver' })}
           onOpenAirDrop={() => setOverlay({ type: 'airdrop' })}
+          onOpenOptimizer={() => setOverlay({ type: 'optimizer' })}
+          onOpenSpeedTest={() => setOverlay({ type: 'speed-test' })}
+          onToggleNowPlaying={() => {
+            setNowPlaying((prev) => {
+              if (prev.visible) {
+                return { ...prev, visible: false, playing: false };
+              }
+              const nativeTv = isNativeFireTv();
+              return {
+                ...prev,
+                item: prev.item ?? (nativeTv ? null : (featured[featuredIndex] ?? null)),
+                visible: true,
+              };
+            });
+            setOverlay(null);
+          }}
           onOpenSettings={() => setOverlay({ type: 'settings', category: null })}
           onOpenSettingsCategory={(category: SettingsCategory) =>
             setOverlay({ type: 'settings', category })
@@ -1455,11 +1563,138 @@ export function App() {
         />
       )}
 
+      {overlay?.type === 'optimizer' && (
+        <OptimizerOverlay
+          accentColor={accentColor}
+          onStatsUpdated={setSystemStats}
+          onOpenSpeedTest={() => setOverlay({ type: 'speed-test' })}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'speed-test' && (
+        <SpeedTestOverlay
+          accentColor={accentColor}
+          networkLabel={
+            systemStats
+              ? `${systemStats.networkType}${systemStats.wifiSignalPercent >= 0 ? ` · Signal ${systemStats.wifiSignalPercent}%` : ''}${systemStats.ipAddress ? ` · ${systemStats.ipAddress}` : ''}`
+              : `Network · ${networkStatus}`
+          }
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
       {overlay?.type === 'player' && (
         <PlayerOverlay
           item={overlay.item}
           volume={prefs.volume}
-          onClose={() => setOverlay(null)}
+          initialTime={
+            nowPlaying.item?.id === overlay.item.id ? nowPlaying.time : 0
+          }
+          onMinimize={({ time, duration, playing }) => {
+            setNowPlaying({
+              item: overlay.item,
+              playing,
+              time,
+              duration,
+              visible: true,
+            });
+            setOverlay(null);
+            showToast(`Playing ${overlay.item.title} in Now Playing bar`);
+          }}
+          onClose={() => {
+            setNowPlaying((prev) =>
+              prev.item?.id === overlay.item.id
+                ? { ...prev, playing: false }
+                : prev
+            );
+            setOverlay(null);
+          }}
+        />
+      )}
+
+      {/* Hidden background media element for minimized Now Playing playback */}
+      {nowPlaying.visible &&
+        nowPlaying.item?.videoUrl &&
+        overlay?.type !== 'player' && (
+          <video
+            ref={bgVideoRef}
+            key={nowPlaying.item.id}
+            src={nowPlaying.item.videoUrl}
+            playsInline
+            autoPlay={nowPlaying.playing}
+            className="hidden"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              v.volume = Math.max(0, Math.min(1, prefs.volume / 100));
+              if (nowPlaying.time > 0 && Number.isFinite(v.duration) && nowPlaying.time < v.duration - 1) {
+                v.currentTime = nowPlaying.time;
+              }
+              setNowPlaying((prev) => ({ ...prev, duration: v.duration }));
+            }}
+            onTimeUpdate={(e) => {
+              const t = e.currentTarget.currentTime;
+              setNowPlaying((prev) => ({ ...prev, time: t }));
+            }}
+            onEnded={() => {
+              setNowPlaying((prev) => ({ ...prev, playing: false, time: 0 }));
+            }}
+          />
+        )}
+
+      {/* Floating Quick Media Controls / Now Playing Strip */}
+      {nowPlaying.visible && overlay === null && (
+        <NowPlayingStrip
+          item={nowPlaying.item}
+          playing={nowPlaying.playing}
+          progress={nowPlaying.time}
+          duration={nowPlaying.duration}
+          accentColor={accentColor}
+          isNativeFallback={!nowPlaying.item && isNativeFireTv()}
+          onTogglePlay={() => {
+            if (nowPlaying.item) {
+              setNowPlaying((prev) => ({ ...prev, playing: !prev.playing }));
+            } else if (sendNativeMediaCommand('play_pause')) {
+              setNowPlaying((prev) => ({ ...prev, playing: !prev.playing }));
+            } else {
+              const fallback = featured[featuredIndex] ?? null;
+              if (fallback) {
+                setNowPlaying({ item: fallback, playing: true, time: 0, duration: 0, visible: true });
+              }
+            }
+          }}
+          onPrev={() => {
+            if (nowPlaying.item) {
+              const idx = featured.findIndex((f) => f.id === nowPlaying.item?.id);
+              const nextItem = featured[(idx - 1 + featured.length) % featured.length];
+              if (nextItem) {
+                setNowPlaying({ item: nextItem, playing: true, time: 0, duration: 0, visible: true });
+              }
+            } else {
+              sendNativeMediaCommand('prev');
+            }
+          }}
+          onNext={() => {
+            if (nowPlaying.item) {
+              const idx = featured.findIndex((f) => f.id === nowPlaying.item?.id);
+              const nextItem = featured[(idx + 1) % featured.length];
+              if (nextItem) {
+                setNowPlaying({ item: nextItem, playing: true, time: 0, duration: 0, visible: true });
+              }
+            } else {
+              sendNativeMediaCommand('next');
+            }
+          }}
+          onOpenFullscreen={() => {
+            if (nowPlaying.item) {
+              setOverlay({ type: 'player', item: nowPlaying.item });
+            }
+          }}
+          onDismiss={() => {
+            setNowPlaying((prev) => ({ ...prev, visible: false, playing: false }));
+          }}
         />
       )}
 

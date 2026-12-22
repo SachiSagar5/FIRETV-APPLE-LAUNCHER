@@ -106,6 +106,49 @@ export type ApkInstallEvent =
   | { type: 'resume'; packageName: string; installed: boolean }
   | { type: 'error'; packageName: string; message: string };
 
+export interface NativeSystemStats {
+  ramTotalBytes: number;
+  ramUsedBytes: number;
+  ramAvailBytes: number;
+  ramPercent: number;
+  lowMemory: boolean;
+  storageTotalBytes: number;
+  storageUsedBytes: number;
+  storageFreeBytes: number;
+  storagePercent: number;
+  cacheBytes: number;
+  apkCacheBytes: number;
+  networkType: string;
+  wifiSignalPercent: number;
+  ipAddress: string;
+  uptimeMinutes: number;
+}
+
+export interface NativeOptimizeResult {
+  ok: boolean;
+  freedCacheBytes?: number;
+  ramBeforeAvailBytes?: number;
+  ramAfterAvailBytes?: number;
+  ramFreedBytes?: number;
+  stats?: NativeSystemStats;
+  error?: string;
+}
+
+export type SpeedTestEvent =
+  | { type: 'phase'; phase: 'ping' | 'download'; pingMs?: number; jitterMs?: number }
+  | { type: 'ping'; pingMs: number; minMs: number }
+  | { type: 'progress'; mbps: number; peakMbps: number; progress: number; bytes: number }
+  | {
+      type: 'done';
+      downloadMbps: number;
+      peakMbps: number;
+      pingMs: number;
+      jitterMs: number;
+      bytes: number;
+    }
+  | { type: 'cancelled' }
+  | { type: 'error'; message: string };
+
 export interface FireTvBridgeApi {
   isFireTvNative: () => boolean;
   getInstalledApps: () => string; // JSON array of NativeFireTvApp
@@ -151,6 +194,13 @@ export interface FireTvBridgeApi {
   cancelApkDownload?: (packageName: string) => boolean;
   installDownloadedApk?: (packageName: string, apkFileName: string) => boolean;
   openUnknownSourcesSettings?: () => boolean;
+  // Native System Optimizer
+  getSystemStats?: () => string;
+  optimizeSystem?: (includeDownloadedApks: boolean) => string;
+  // Native Network Speed Test & Media Controls
+  startSpeedTest?: () => boolean;
+  cancelSpeedTest?: () => boolean;
+  sendMediaCommand?: (command: 'play_pause' | 'play' | 'pause' | 'next' | 'prev' | 'stop') => boolean;
   openExternalUrl?: (url: string) => boolean;
 }
 
@@ -161,6 +211,7 @@ declare global {
     __onFireTvStoragePermissionChanged?: () => void;
     __onFireTvAirDropEvent?: (json: string) => void;
     __onFireTvApkEvent?: (json: string) => void;
+    __onFireTvSpeedTestEvent?: (json: string) => void;
   }
 }
 
@@ -642,4 +693,88 @@ export function subscribeApkInstallEvents(
       delete window.__onFireTvApkEvent;
     }
   };
+}
+
+// ── Native System Optimizer / RAM & Cache Cleaner helpers ──
+
+export function hasNativeSystemStats(): boolean {
+  return isNativeFireTv() && typeof window.FireTVBridge?.getSystemStats === 'function';
+}
+
+export function getNativeSystemStats(): NativeSystemStats | null {
+  if (!hasNativeSystemStats()) return null;
+  try {
+    const raw = window.FireTVBridge?.getSystemStats?.();
+    if (!raw || raw === '{}') return null;
+    const parsed = JSON.parse(raw) as NativeSystemStats;
+    return parsed && typeof parsed.ramPercent === 'number' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function optimizeNativeSystem(
+  includeDownloadedApks: boolean
+): NativeOptimizeResult | null {
+  if (!hasNativeSystemStats()) return null;
+  try {
+    const raw = window.FireTVBridge?.optimizeSystem?.(includeDownloadedApks);
+    if (!raw) return null;
+    return JSON.parse(raw) as NativeOptimizeResult;
+  } catch {
+    return { ok: false, error: 'Failed to optimize system' };
+  }
+}
+
+// ── Native Network Speed Test & Media Transport helpers ──
+
+export function hasNativeSpeedTest(): boolean {
+  return isNativeFireTv() && typeof window.FireTVBridge?.startSpeedTest === 'function';
+}
+
+export function startNativeSpeedTest(): boolean {
+  if (!hasNativeSpeedTest()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.startSpeedTest?.());
+  } catch {
+    return false;
+  }
+}
+
+export function cancelNativeSpeedTest(): boolean {
+  if (!hasNativeSpeedTest()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.cancelSpeedTest?.());
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeSpeedTestEvents(cb: (event: SpeedTestEvent) => void): () => void {
+  if (!hasNativeSpeedTest()) return () => {};
+  const handler = (json: string) => {
+    try {
+      const parsed = JSON.parse(json) as SpeedTestEvent;
+      if (parsed && parsed.type) cb(parsed);
+    } catch {
+      // ignore malformed event
+    }
+  };
+  window.__onFireTvSpeedTestEvent = handler;
+  return () => {
+    if (window.__onFireTvSpeedTestEvent === handler) {
+      delete window.__onFireTvSpeedTestEvent;
+    }
+  };
+}
+
+export function sendNativeMediaCommand(
+  command: 'play_pause' | 'play' | 'pause' | 'next' | 'prev' | 'stop'
+): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.sendMediaCommand?.(command));
+  } catch {
+    return false;
+  }
 }

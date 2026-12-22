@@ -437,6 +437,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   onClick={() => onUpdatePrefs({ showLabels: !prefs.showLabels })}
                 />
                 <PillRow
+                  label="Top Shelf Widgets"
+                  value={onOff(prefs.showTopShelfWidgets)}
+                  onClick={() =>
+                    onUpdatePrefs({ showTopShelfWidgets: !prefs.showTopShelfWidgets })
+                  }
+                />
+                <PillRow
                   label="Clock Format"
                   value={prefs.clock24h ? '24-hour' : '12-hour'}
                   onClick={() => onUpdatePrefs({ clock24h: !prefs.clock24h })}

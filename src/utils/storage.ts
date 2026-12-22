@@ -14,6 +14,7 @@ export const DEFAULT_PREFS: LauncherPrefs = {
   heroVideo: true,
   heroSound: false,
   heroAutoAdvance: true,
+  showTopShelfWidgets: true,
   showLabels: true,
   clock24h: false,
   theme: 0,

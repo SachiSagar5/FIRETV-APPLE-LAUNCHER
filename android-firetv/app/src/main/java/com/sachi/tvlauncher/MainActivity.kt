@@ -3,6 +3,7 @@ package com.sachi.tvlauncher
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -13,14 +14,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.AudioManager
 import android.media.tv.TvContract
 import android.media.tv.TvInputInfo
 import android.media.tv.TvInputManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Base64
@@ -55,6 +61,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -152,7 +160,16 @@ class MainActivity : Activity() {
                     activity = this@MainActivity,
                     airDropServer = server,
                     onAppsLoaded = { json -> dispatchAppsToWebView(json) },
-                    onApkEvent = { json -> dispatchApkEvent(json) }
+                    onApkEvent = { json -> dispatchApkEvent(json) },
+                    onSpeedTestEvent = { json -> dispatchSpeedTestEvent(json) },
+                    onClearWebViewCache = {
+                        runOnUiThread {
+                            try {
+                                webView?.clearCache(false)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
                 )
                 fireTvBridge = bridge
                 addJavascriptInterface(bridge, "FireTVBridge")
@@ -364,6 +381,18 @@ class MainActivity : Activity() {
             val quoted = JSONObject.quote(json)
             wv.evaluateJavascript(
                 "try{if(window.__onFireTvApkEvent){window.__onFireTvApkEvent($quoted);}}catch(e){console.error(e);}",
+                null
+            )
+        }
+    }
+
+    private fun dispatchSpeedTestEvent(json: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val wv = webView ?: return@runOnUiThread
+            val quoted = JSONObject.quote(json)
+            wv.evaluateJavascript(
+                "try{if(window.__onFireTvSpeedTestEvent){window.__onFireTvSpeedTestEvent($quoted);}}catch(e){console.error(e);}",
                 null
             )
         }
@@ -657,11 +686,15 @@ class FireTvBridge(
     private val activity: Activity,
     private val airDropServer: AirDropServer,
     private val onAppsLoaded: (String) -> Unit,
-    private val onApkEvent: (String) -> Unit
+    private val onApkEvent: (String) -> Unit,
+    private val onSpeedTestEvent: (String) -> Unit,
+    private val onClearWebViewCache: () -> Unit
 ) {
     private val context: Context = activity.applicationContext
     private val prefs = context.getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE)
     private val loading = AtomicBoolean(false)
+    private val speedTestCancel = AtomicBoolean(false)
+    private val speedTestRunning = AtomicBoolean(false)
     private val activeApkCancels = ConcurrentHashMap<String, AtomicBoolean>()
     private val activeApkProgress = ConcurrentHashMap<String, Int>()
 
@@ -1834,6 +1867,457 @@ class FireTvBridge(
             }
         }.start()
         return true
+    }
+
+    // ── Native System Optimizer / RAM & Cache Cleaner ──
+
+    private fun computeDirSize(dir: File?, excludeChildName: String? = null): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        var total = 0L
+        val children = dir.listFiles() ?: return 0L
+        for (child in children) {
+            if (excludeChildName != null && child.name == excludeChildName) continue
+            total += if (child.isDirectory) {
+                computeDirSize(child, null)
+            } else {
+                child.length()
+            }
+        }
+        return total
+    }
+
+    private fun clearDirContents(dir: File?, excludeChildName: String? = null): Long {
+        if (dir == null || !dir.exists()) return 0L
+        val children = dir.listFiles() ?: return 0L
+        var freed = 0L
+        for (child in children) {
+            if (excludeChildName != null && child.name == excludeChildName) continue
+            val size = if (child.isDirectory) computeDirSize(child, null) else child.length()
+            val deleted = try {
+                if (child.isDirectory) child.deleteRecursively() else child.delete()
+            } catch (_: Throwable) {
+                false
+            }
+            if (deleted) freed += size
+        }
+        return freed
+    }
+
+    private fun getLocalIpAddress(): String {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            var fallback = ""
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        val name = iface.name.orEmpty().lowercase()
+                        if (name.startsWith("wlan") || name.startsWith("eth")) {
+                            return ip
+                        }
+                        if (fallback.isEmpty()) fallback = ip
+                    }
+                }
+            }
+            fallback
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getNetworkSummary(): Triple<String, Int, String> {
+        var type = "Offline"
+        var signalPct = -1
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val net = cm.activeNetwork
+                    val caps = net?.let { cm.getNetworkCapabilities(it) }
+                    type = when {
+                        caps == null -> "Offline"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                        else -> "Connected"
+                    }
+                } else {
+                    val info = cm.activeNetworkInfo
+                    type = when {
+                        info == null || !info.isConnected -> "Offline"
+                        info.type == ConnectivityManager.TYPE_ETHERNET -> "Ethernet"
+                        info.type == ConnectivityManager.TYPE_WIFI -> "Wi-Fi"
+                        else -> "Connected"
+                    }
+                }
+            }
+            if (type == "Wi-Fi") {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val rssi = wm?.connectionInfo?.rssi ?: -127
+                if (rssi > -127 && rssi < 0) {
+                    signalPct = WifiManager.calculateSignalLevel(rssi, 100).coerceIn(0, 100)
+                }
+            } else if (type == "Ethernet") {
+                signalPct = 100
+            }
+        } catch (_: Throwable) {
+        }
+        return Triple(type, signalPct, if (type == "Offline") "" else getLocalIpAddress())
+    }
+
+    private fun buildSystemStatsObject(): JSONObject {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        try {
+            am?.getMemoryInfo(memInfo)
+        } catch (_: Throwable) {
+        }
+        val ramTotal = memInfo.totalMem.coerceAtLeast(1L)
+        val ramAvail = memInfo.availMem.coerceIn(0L, ramTotal)
+        val ramUsed = (ramTotal - ramAvail).coerceAtLeast(0L)
+        val ramPct = ((ramUsed * 100L) / ramTotal).toInt().coerceIn(0, 100)
+
+        var storageTotal = 0L
+        var storageFree = 0L
+        try {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            storageTotal = stat.blockCountLong * stat.blockSizeLong
+            storageFree = stat.availableBlocksLong * stat.blockSizeLong
+        } catch (_: Throwable) {
+        }
+        val storageUsed = (storageTotal - storageFree).coerceAtLeast(0L)
+        val storagePct = if (storageTotal > 0L) {
+            ((storageUsed * 100L) / storageTotal).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+
+        val apkCacheDir = File(context.cacheDir, "apk_installers")
+        val apkCacheBytes = computeDirSize(apkCacheDir, null)
+        val internalCacheBytes = computeDirSize(context.cacheDir, "apk_installers")
+        val externalCacheBytes = computeDirSize(context.externalCacheDir, null)
+        val cacheBytes = internalCacheBytes + externalCacheBytes
+
+        val (netType, wifiSignalPct, ipAddress) = getNetworkSummary()
+        val uptimeMinutes = (SystemClock.elapsedRealtime() / 60_000L).toInt().coerceAtLeast(0)
+
+        return JSONObject().apply {
+            put("ramTotalBytes", ramTotal)
+            put("ramUsedBytes", ramUsed)
+            put("ramAvailBytes", ramAvail)
+            put("ramPercent", ramPct)
+            put("lowMemory", memInfo.lowMemory)
+            put("storageTotalBytes", storageTotal)
+            put("storageUsedBytes", storageUsed)
+            put("storageFreeBytes", storageFree)
+            put("storagePercent", storagePct)
+            put("cacheBytes", cacheBytes)
+            put("apkCacheBytes", apkCacheBytes)
+            put("networkType", netType)
+            put("wifiSignalPercent", wifiSignalPct)
+            put("ipAddress", ipAddress)
+            put("uptimeMinutes", uptimeMinutes)
+        }
+    }
+
+    @JavascriptInterface
+    fun getSystemStats(): String {
+        return try {
+            buildSystemStatsObject().toString()
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "getSystemStats failed", t)
+            "{}"
+        }
+    }
+
+    @JavascriptInterface
+    fun optimizeSystem(includeDownloadedApks: Boolean): String {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val beforeMem = ActivityManager.MemoryInfo()
+            try {
+                am?.getMemoryInfo(beforeMem)
+            } catch (_: Throwable) {
+            }
+
+            // Always remove stale partial APK downloads; clear full APK cache only if requested
+            val apkDir = File(context.cacheDir, "apk_installers")
+            var freedCache = 0L
+            if (includeDownloadedApks) {
+                freedCache += clearDirContents(apkDir, null)
+            } else if (apkDir.exists()) {
+                apkDir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".part")) {
+                        val sz = f.length()
+                        if (f.delete()) freedCache += sz
+                    }
+                }
+            }
+
+            freedCache += clearDirContents(context.cacheDir, "apk_installers")
+            freedCache += clearDirContents(context.externalCacheDir, null)
+
+            onClearWebViewCache()
+            System.gc()
+
+            try {
+                Thread.sleep(160L)
+            } catch (_: InterruptedException) {
+            }
+
+            val afterMem = ActivityManager.MemoryInfo()
+            try {
+                am?.getMemoryInfo(afterMem)
+            } catch (_: Throwable) {
+            }
+            val ramFreed = (afterMem.availMem - beforeMem.availMem).coerceAtLeast(0L)
+            val stats = buildSystemStatsObject()
+
+            JSONObject().apply {
+                put("ok", true)
+                put("freedCacheBytes", freedCache)
+                put("ramBeforeAvailBytes", beforeMem.availMem)
+                put("ramAfterAvailBytes", afterMem.availMem)
+                put("ramFreedBytes", ramFreed)
+                put("stats", stats)
+            }.toString()
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "optimizeSystem failed", t)
+            JSONObject().apply {
+                put("ok", false)
+                put("error", t.message ?: "Optimization failed")
+            }.toString()
+        }
+    }
+
+    // ── Native Network Speed Test & Media Transport Controls ──
+
+    @JavascriptInterface
+    fun cancelSpeedTest(): Boolean {
+        speedTestCancel.set(true)
+        return true
+    }
+
+    @JavascriptInterface
+    fun startSpeedTest(): Boolean {
+        if (!speedTestRunning.compareAndSet(false, true)) return true
+        speedTestCancel.set(false)
+        Thread {
+            try {
+                // Phase 1: Ping / latency (3 fast round-trips)
+                onSpeedTestEvent(JSONObject().put("type", "phase").put("phase", "ping").toString())
+                val samples = ArrayList<Double>()
+                val pingEndpoints = listOf(
+                    "https://speed.cloudflare.com/__down?bytes=0",
+                    "https://www.google.com/generate_204"
+                )
+                for (i in 0 until 3) {
+                    if (speedTestCancel.get()) {
+                        onSpeedTestEvent(JSONObject().put("type", "cancelled").toString())
+                        return@Thread
+                    }
+                    var measured = -1.0
+                    for (endpoint in pingEndpoints) {
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val t0 = System.nanoTime()
+                            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 5_000
+                                readTimeout = 5_000
+                                requestMethod = "GET"
+                                useCaches = false
+                                setRequestProperty("Cache-Control", "no-store")
+                            }
+                            conn.connect()
+                            conn.responseCode
+                            measured = (System.nanoTime() - t0) / 1_000_000.0
+                            break
+                        } catch (_: Throwable) {
+                        } finally {
+                            try {
+                                conn?.disconnect()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                    if (measured >= 0.0) {
+                        samples.add(measured)
+                        val avg = samples.average()
+                        onSpeedTestEvent(
+                            JSONObject().apply {
+                                put("type", "ping")
+                                put("pingMs", Math.round(avg))
+                                put("minMs", Math.round(samples.minOrNull() ?: avg))
+                            }.toString()
+                        )
+                    }
+                }
+
+                val pingMs = if (samples.isNotEmpty()) Math.round(samples.average()) else -1L
+                val jitterMs = if (samples.size >= 2) {
+                    val diffs = ArrayList<Double>()
+                    for (i in 1 until samples.size) {
+                        diffs.add(Math.abs(samples[i] - samples[i - 1]))
+                    }
+                    Math.round(diffs.average())
+                } else 0L
+
+                // Phase 2: Download throughput (10 MB stream)
+                onSpeedTestEvent(
+                    JSONObject().apply {
+                        put("type", "phase")
+                        put("phase", "download")
+                        put("pingMs", pingMs)
+                        put("jitterMs", jitterMs)
+                    }.toString()
+                )
+
+                val dlEndpoints = listOf(
+                    "https://speed.cloudflare.com/__down?bytes=10000000",
+                    "https://proof.ovh.net/files/10Mb.dat"
+                )
+                var completed = false
+                var peakMbps = 0.0
+                var finalMbps = 0.0
+                var totalRead = 0L
+
+                for (endpoint in dlEndpoints) {
+                    if (speedTestCancel.get()) {
+                        onSpeedTestEvent(JSONObject().put("type", "cancelled").toString())
+                        return@Thread
+                    }
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = true
+                            connectTimeout = 8_000
+                            readTimeout = 15_000
+                            requestMethod = "GET"
+                            useCaches = false
+                            setRequestProperty("Cache-Control", "no-store")
+                            setRequestProperty("User-Agent", "FireTV-Apple-Launcher/2.1")
+                        }
+                        conn.connect()
+                        if (conn.responseCode !in 200..299) {
+                            continue
+                        }
+                        val expectedBytes = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            conn.contentLengthLong
+                        } else {
+                            conn.contentLength.toLong()
+                        }).let { if (it > 0L) it else 10_000_000L }
+
+                        val buf = ByteArray(32 * 1024)
+                        val startNs = System.nanoTime()
+                        var lastEmitMs = 0L
+                        totalRead = 0L
+                        peakMbps = 0.0
+
+                        BufferedInputStream(conn.inputStream).use { input ->
+                            while (true) {
+                                if (speedTestCancel.get()) {
+                                    onSpeedTestEvent(JSONObject().put("type", "cancelled").toString())
+                                    return@Thread
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                totalRead += read
+                                val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                                val mbps = (totalRead * 8.0) / (elapsedSec * 1_000_000.0)
+                                if (elapsedSec >= 0.25 && mbps > peakMbps) peakMbps = mbps
+                                finalMbps = mbps
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 140L) {
+                                    lastEmitMs = now
+                                    val progress = ((totalRead * 100L) / expectedBytes).toInt().coerceIn(0, 100)
+                                    onSpeedTestEvent(
+                                        JSONObject().apply {
+                                            put("type", "progress")
+                                            put("mbps", Math.round(mbps * 10.0) / 10.0)
+                                            put("peakMbps", Math.round(peakMbps * 10.0) / 10.0)
+                                            put("progress", progress)
+                                            put("bytes", totalRead)
+                                        }.toString()
+                                    )
+                                }
+                                // Cap duration at 12 seconds on very slow networks
+                                if (elapsedSec >= 12.0 && totalRead >= 256_000L) break
+                            }
+                        }
+                        if (totalRead > 64_000L) {
+                            completed = true
+                            break
+                        }
+                    } catch (t: Throwable) {
+                        Log.w("FireTVLauncher", "Speed test endpoint failed: $endpoint", t)
+                    } finally {
+                        try {
+                            conn?.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                if (!completed) {
+                    onSpeedTestEvent(
+                        JSONObject().apply {
+                            put("type", "error")
+                            put("message", "Could not reach speed test server. Check your Wi-Fi connection.")
+                        }.toString()
+                    )
+                } else {
+                    onSpeedTestEvent(
+                        JSONObject().apply {
+                            put("type", "done")
+                            put("downloadMbps", Math.round(finalMbps * 10.0) / 10.0)
+                            put("peakMbps", Math.round(Math.max(peakMbps, finalMbps) * 10.0) / 10.0)
+                            put("pingMs", pingMs)
+                            put("jitterMs", jitterMs)
+                            put("bytes", totalRead)
+                        }.toString()
+                    )
+                }
+            } catch (t: Throwable) {
+                onSpeedTestEvent(
+                    JSONObject().apply {
+                        put("type", "error")
+                        put("message", t.message ?: "Speed test failed")
+                    }.toString()
+                )
+            } finally {
+                speedTestRunning.set(false)
+            }
+        }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun sendMediaCommand(command: String): Boolean {
+        val keyCode = when (command.lowercase()) {
+            "play_pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return false
+        }
+        return try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            val now = SystemClock.uptimeMillis()
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, keyCode, 0))
+            true
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "sendMediaCommand failed", t)
+            false
+        }
     }
 
     @JavascriptInterface

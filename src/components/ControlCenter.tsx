@@ -10,6 +10,8 @@ interface ControlCenterProps {
   networkStatus: string;
   sleepLabel: string;
   airDropRunning?: boolean;
+  optimizerSummary?: string;
+  nowPlayingVisible?: boolean;
   onClose: () => void;
   onSleepNow: () => void;
   onToggleDnd: () => void;
@@ -20,6 +22,9 @@ interface ControlCenterProps {
   onOpenSwitcher: () => void;
   onOpenScreensaver: () => void;
   onOpenAirDrop: () => void;
+  onOpenOptimizer: () => void;
+  onOpenSpeedTest: () => void;
+  onToggleNowPlaying: () => void;
   onOpenSettings: () => void;
   onOpenSettingsCategory: (
     category: 'Connection' | 'Gaming' | 'Remote and Devices' | 'Inputs & Ports'
@@ -63,6 +68,8 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   networkStatus,
   sleepLabel,
   airDropRunning = false,
+  optimizerSummary = 'RAM & cache cleaner',
+  nowPlayingVisible = false,
   onClose,
   onSleepNow,
   onToggleDnd,
@@ -73,6 +80,9 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onOpenSwitcher,
   onOpenScreensaver,
   onOpenAirDrop,
+  onOpenOptimizer,
+  onOpenSpeedTest,
+  onToggleNowPlaying,
   onOpenSettings,
   onOpenSettingsCategory,
   onOpenSearch,
@@ -223,6 +233,25 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
         </div>
 
         <div className="mt-2 flex flex-col gap-2.5">
+          <CcPill
+            icon="speed"
+            label="Speed Test"
+            sub="Check 4K IPTV speed"
+            onClick={onOpenSpeedTest}
+          />
+          <CcPill
+            icon="music"
+            label="Now Playing Bar"
+            sub={nowPlayingVisible ? 'Shown' : 'Hidden'}
+            active={nowPlayingVisible}
+            onClick={onToggleNowPlaying}
+          />
+          <CcPill
+            icon="bolt"
+            label="System Optimizer"
+            sub={optimizerSummary}
+            onClick={onOpenOptimizer}
+          />
           <CcPill icon="sparkles" label="Screen Saver" sub="Start" onClick={onOpenScreensaver} />
           <CcPill icon="gear" label="Settings" sub="All settings" onClick={onOpenSettings} />
         </div>

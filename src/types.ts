@@ -39,7 +39,18 @@ export type IconName =
   | 'mirror'
   | 'remote'
   | 'airdrop'
-  | 'clock';
+  | 'clock'
+  | 'gauge'
+  | 'bolt'
+  | 'sun'
+  | 'cloud'
+  | 'rain'
+  | 'snow'
+  | 'storm'
+  | 'speed'
+  | 'skip-prev'
+  | 'skip-next'
+  | 'music';
 
 export interface TvApp {
   id: string;
@@ -83,6 +94,7 @@ export interface LauncherPrefs {
   heroVideo: boolean;
   heroSound: boolean;
   heroAutoAdvance: boolean;
+  showTopShelfWidgets: boolean;
   showLabels: boolean;
   clock24h: boolean;
   theme: 0 | 1; // 0=Dark, 1=Light
@@ -129,7 +141,9 @@ export type ActiveOverlay =
   | { type: 'app-info'; app: TvApp }
   | { type: 'app-launch'; app: TvApp }
   | { type: 'file-manager'; initialPath?: string }
-  | { type: 'airdrop' };
+  | { type: 'airdrop' }
+  | { type: 'optimizer' }
+  | { type: 'speed-test' };
 
 export interface ContextMenuState {
   title: string;

@@ -5,12 +5,16 @@ import { Icon } from './Icon';
 interface PlayerOverlayProps {
   item: FeaturedItem;
   volume: number;
+  initialTime?: number;
+  onMinimize?: (state: { time: number; duration: number; playing: boolean }) => void;
   onClose: () => void;
 }
 
 export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   item,
   volume,
+  initialTime = 0,
+  onMinimize,
   onClose,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -125,7 +129,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           }}
           onPause={() => setPlaying(false)}
           onTimeUpdate={(e) => setProgress(e.currentTarget.currentTime)}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            setDuration(v.duration);
+            if (initialTime > 0 && Number.isFinite(v.duration) && initialTime < v.duration - 1) {
+              v.currentTime = initialTime;
+              setProgress(initialTime);
+            }
+          }}
           onEnded={onClose}
           onError={() => {
             setLoading(false);
@@ -170,14 +181,33 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           <h2 className="font-display text-[22px] font-bold drop-shadow">{item.title}</h2>
           <p className="text-[13px] text-white/75">{item.subtitle}</p>
         </div>
-        <button
-          type="button"
-          aria-label="Close player"
-          onClick={onClose}
-          className="pointer-events-auto glass-pill glass-circle-interactive flex h-10 w-10 items-center justify-center rounded-full text-white cursor-pointer"
-        >
-          <Icon name="close" size={18} />
-        </button>
+        <div className="pointer-events-auto flex items-center gap-2">
+          {onMinimize && item.videoUrl && !error && (
+            <button
+              type="button"
+              aria-label="Minimize to Now Playing bar"
+              onClick={() =>
+                onMinimize({
+                  time: videoRef.current?.currentTime ?? progress,
+                  duration: videoRef.current?.duration ?? duration,
+                  playing,
+                })
+              }
+              className="glass-pill glass-pill-interactive flex h-10 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium text-white cursor-pointer"
+            >
+              <Icon name="music" size={15} />
+              <span>Keep Playing</span>
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Close player"
+            onClick={onClose}
+            className="glass-pill glass-circle-interactive flex h-10 w-10 items-center justify-center rounded-full text-white cursor-pointer"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
       </div>
 
       {/* Bottom Controls Pill */}

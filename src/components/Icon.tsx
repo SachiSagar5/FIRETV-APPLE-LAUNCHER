@@ -350,6 +350,109 @@ export const Icon: React.FC<IconProps> = ({
           <path d="M12 13.5v4.8" {...s} strokeWidth={1.9} />
         </>
       )}
+
+      {name === 'gauge' && (
+        <>
+          <path d="M4.8 16.5a8.2 8.2 0 1 1 14.4 0" {...s} strokeWidth={2} />
+          <line x1="12" y1="13" x2="15.8" y2="8.8" {...s} strokeWidth={2.1} />
+          <circle cx="12" cy="13.5" r="1.5" fill={color} />
+        </>
+      )}
+
+      {name === 'bolt' && (
+        <path
+          fill={color}
+          d="M13.2 2.4 5.6 13.1h5.1l-.9 8.5 7.6-10.7h-5.1l.9-8.5Z"
+        />
+      )}
+
+      {name === 'sun' && (
+        <>
+          <circle cx="12" cy="12" r="4.2" fill={color} />
+          <line x1="12" y1="2.8" x2="12" y2="5.2" {...s} strokeWidth={1.9} />
+          <line x1="12" y1="18.8" x2="12" y2="21.2" {...s} strokeWidth={1.9} />
+          <line x1="2.8" y1="12" x2="5.2" y2="12" {...s} strokeWidth={1.9} />
+          <line x1="18.8" y1="12" x2="21.2" y2="12" {...s} strokeWidth={1.9} />
+          <line x1="5.5" y1="5.5" x2="7.2" y2="7.2" {...s} strokeWidth={1.9} />
+          <line x1="16.8" y1="16.8" x2="18.5" y2="18.5" {...s} strokeWidth={1.9} />
+          <line x1="18.5" y1="5.5" x2="16.8" y2="7.2" {...s} strokeWidth={1.9} />
+          <line x1="7.2" y1="16.8" x2="5.5" y2="18.5" {...s} strokeWidth={1.9} />
+        </>
+      )}
+
+      {name === 'cloud' && (
+        <path
+          fill={color}
+          d="M7.2 18.2h10.2a4 4 0 0 0 .5-7.97A5.6 5.6 0 0 0 7.1 9.1a4.5 4.5 0 0 0 .1 9.1Z"
+        />
+      )}
+
+      {name === 'rain' && (
+        <>
+          <path
+            d="M6.8 14.5h10.6a3.4 3.4 0 0 0 .4-6.77A4.9 4.9 0 0 0 8.3 6.8a3.85 3.85 0 0 0-1.5 7.7Z"
+            {...s}
+          />
+          <line x1="8.6" y1="17.2" x2="7.4" y2="20.2" {...s} strokeWidth={1.9} />
+          <line x1="12.6" y1="17.2" x2="11.4" y2="20.2" {...s} strokeWidth={1.9} />
+          <line x1="16.6" y1="17.2" x2="15.4" y2="20.2" {...s} strokeWidth={1.9} />
+        </>
+      )}
+
+      {name === 'snow' && (
+        <>
+          <path
+            d="M6.8 14.5h10.6a3.4 3.4 0 0 0 .4-6.77A4.9 4.9 0 0 0 8.3 6.8a3.85 3.85 0 0 0-1.5 7.7Z"
+            {...s}
+          />
+          <circle cx="8.5" cy="18.5" r="1" fill={color} />
+          <circle cx="12.2" cy="19.6" r="1" fill={color} />
+          <circle cx="15.8" cy="18.2" r="1" fill={color} />
+        </>
+      )}
+
+      {name === 'storm' && (
+        <>
+          <path
+            d="M6.8 14h10.6a3.4 3.4 0 0 0 .4-6.77A4.9 4.9 0 0 0 8.3 6.3a3.85 3.85 0 0 0-1.5 7.7Z"
+            {...s}
+          />
+          <path fill={color} d="M12.5 14.6 9.6 19h2.6l-.8 3.2 3.3-4.6h-2.5l.3-3Z" />
+        </>
+      )}
+
+      {name === 'speed' && (
+        <>
+          <path d="M4.2 17.2a8.8 8.8 0 1 1 15.6 0" {...s} strokeWidth={2} />
+          <path d="M12 13.8 16.4 8.6" {...s} strokeWidth={2.2} />
+          <circle cx="12" cy="14" r="1.7" fill={color} />
+          <line x1="6.4" y1="14" x2="7.8" y2="14" {...s} strokeWidth={1.6} />
+          <line x1="12" y1="6.8" x2="12" y2="8.2" {...s} strokeWidth={1.6} />
+          <line x1="17.6" y1="14" x2="16.2" y2="14" {...s} strokeWidth={1.6} />
+        </>
+      )}
+
+      {name === 'skip-prev' && (
+        <>
+          <rect x="5" y="6" width="2.4" height="12" rx="1" fill={color} />
+          <path fill={color} d="M18.4 6.4a1 1 0 0 0-1.5-.85l-8.4 5.6a1 1 0 0 0 0 1.7l8.4 5.6a1 1 0 0 0 1.5-.85V6.4Z" />
+        </>
+      )}
+
+      {name === 'skip-next' && (
+        <>
+          <path fill={color} d="M5.6 6.4a1 1 0 0 1 1.5-.85l8.4 5.6a1 1 0 0 1 0 1.7l-8.4 5.6a1 1 0 0 1-1.5-.85V6.4Z" />
+          <rect x="16.6" y="6" width="2.4" height="12" rx="1" fill={color} />
+        </>
+      )}
+
+      {name === 'music' && (
+        <>
+          <path d="M10 17.5V6.4l9-2v11.1" {...s} strokeWidth={2} />
+          <circle cx="7.4" cy="17.5" r="2.6" fill={color} />
+          <circle cx="16.4" cy="15.5" r="2.6" fill={color} />
+        </>
+      )}
     </svg>
   );
 };

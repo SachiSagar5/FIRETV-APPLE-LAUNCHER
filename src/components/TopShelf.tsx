@@ -11,6 +11,7 @@ interface TopShelfProps {
   onSelectIndex: (index: number) => void;
   onPlay: () => void;
   onMoveDown: () => void;
+  rightSlot?: React.ReactNode;
 }
 
 /**
@@ -25,6 +26,7 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
   onSelectIndex,
   onPlay,
   onMoveDown,
+  rightSlot,
 }) => {
   const item = items[activeIndex];
   const [playFocused, setPlayFocused] = React.useState(false);
@@ -39,7 +41,8 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
 
   return (
     <div className="launcher-edge-content group/shelf relative mt-auto pt-24 pb-4">
-      <div className="max-w-2xl">
+      <div className="flex items-end justify-between gap-8">
+      <div className="max-w-2xl min-w-0">
         <div key={item.id} className={animClass}>
           <h1 className="font-display text-[36px] md:text-[54px] font-bold leading-[1.04] tracking-[-0.028em] text-white drop-shadow-[0_4px_22px_rgba(0,0,0,0.7)] [text-wrap:balance]">
             {item.title}
@@ -68,7 +71,12 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
                 onSelectIndex((activeIndex - 1 + items.length) % items.length);
               } else if (e.key === 'ArrowRight') {
                 e.preventDefault();
-                onSelectIndex((activeIndex + 1) % items.length);
+                const firstWidget = document.getElementById('shelf-widget-0');
+                if (rightSlot && firstWidget && firstWidget.offsetParent !== null) {
+                  firstWidget.focus();
+                } else {
+                  onSelectIndex((activeIndex + 1) % items.length);
+                }
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 onMoveDown();
@@ -131,6 +139,8 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
             </div>
           )}
         </div>
+      </div>
+      {rightSlot}
       </div>
 
       {/* Centred hint right above the Liquid Glass dock */}
