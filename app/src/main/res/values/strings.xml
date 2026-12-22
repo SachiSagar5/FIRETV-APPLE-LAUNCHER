@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TV Launcher</string>
+    <string name="accessibility_service_label">TV Launcher Home Button</string>
+    <string name="accessibility_service_description">Makes the Home button on your Fire TV remote open TV Launcher instead of the Amazon launcher. It only watches which app is in the foreground; it does not read screen content, collect data, or use the network. You can switch back to the Fire TV launcher any time in TV Launcher Settings.</string>
+</resources>

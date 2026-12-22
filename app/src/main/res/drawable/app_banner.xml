@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180 TV banner shown in the Fire TV / Android TV app row -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#141B3D"
+        android:pathData="M0,0 h320 v180 h-320 z" />
+    <path
+        android:fillColor="#2E4BD7"
+        android:pathData="M0,180 L320,30 L320,180 z" />
+    <path
+        android:fillColor="#7B2FF7"
+        android:pathData="M0,180 L180,180 L320,95 L320,180 z" />
+    <!-- TV glyph -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M118,58 h84 a8,8 0,0 1,8 8 v44 a8,8 0,0 1,-8 8 h-84 a8,8 0,0 1,-8 -8 v-44 a8,8 0,0 1,8 -8 z" />
+    <path
+        android:fillColor="#1B2A6B"
+        android:pathData="M150,75 l26,13 l-26,13 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M142,126 h36 v6 h-36 z" />
+</vector>
