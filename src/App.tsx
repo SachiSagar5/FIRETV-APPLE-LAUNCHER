@@ -27,10 +27,10 @@ import {
 import { playFocusSound, playSelectSound } from './utils/sound';
 import { fetchTmdbTrending } from './utils/tmdb';
 import {
-  getNativeInstalledApps,
   isNativeFireTv,
   launchNativeApp,
   setNativeRedirectEnabled,
+  subscribeNativeInstalledApps,
 } from './utils/firetvBridge';
 import { TopBar } from './components/TopBar';
 import { TopShelfContent } from './components/TopShelf';
@@ -100,24 +100,27 @@ export function App() {
   const lastHomeRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
 
-  const catalogApps = useMemo<TvApp[]>(() => {
+  const [catalogApps, setCatalogApps] = useState<TvApp[]>(DEFAULT_APPS);
+
+  // Load real installed Fire TV apps asynchronously after first paint
+  useEffect(() => {
     const builtInFiles = DEFAULT_APPS.find((a) => a.id === 'files') ?? DEFAULT_APPS[0];
-    if (!isNativeFireTv()) return DEFAULT_APPS;
-    const native = getNativeInstalledApps();
-    if (native.length === 0) return DEFAULT_APPS;
-    const mapped: TvApp[] = native.map((n) => ({
-      id: n.packageName,
-      label: n.label,
-      packageName: n.packageName,
-      category: n.category,
-      version: n.version,
-      colors: gradientFor(n.packageName),
-      monogram: n.label.slice(0, 2).toUpperCase(),
-      tagline: n.packageName,
-      iconDataUrl: n.iconDataUrl,
-    }));
-    const hasFiles = mapped.some((a) => a.packageName === builtInFiles.packageName);
-    return hasFiles ? mapped : [builtInFiles, ...mapped];
+    return subscribeNativeInstalledApps((native) => {
+      if (native.length === 0) return;
+      const mapped: TvApp[] = native.map((n) => ({
+        id: n.packageName,
+        label: n.label,
+        packageName: n.packageName,
+        category: n.category,
+        version: n.version,
+        colors: gradientFor(n.packageName),
+        monogram: n.label.slice(0, 2).toUpperCase(),
+        tagline: n.packageName,
+        iconDataUrl: n.iconDataUrl,
+      }));
+      const hasFiles = mapped.some((a) => a.packageName === builtInFiles.packageName);
+      setCatalogApps(hasFiles ? mapped : [builtInFiles, ...mapped]);
+    });
   }, []);
 
   const activeProfile = useMemo(

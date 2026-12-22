@@ -22,16 +22,10 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install dependencies & build web launcher
+      - name: Install dependencies & build Fire TV web bundle
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm run build
-
-      - name: Bundle built web assets into Android Fire TV wrapper
-        run: |
-          rm -rf android-firetv/app/src/main/assets/web
-          mkdir -p android-firetv/app/src/main/assets/web
-          cp -r dist/* android-firetv/app/src/main/assets/web/
+          npm run build:firetv
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
