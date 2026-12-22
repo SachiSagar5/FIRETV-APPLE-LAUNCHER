@@ -80,6 +80,32 @@ export type AirDropEvent =
   | ({ type: 'received' } & AirDropFile)
   | { type: 'error'; message: string };
 
+export interface ApkInstallState {
+  installed: boolean;
+  downloaded: boolean;
+  sizeBytes: number;
+  canRequestInstalls: boolean;
+  downloading: boolean;
+  progressPercent: number;
+}
+
+export type ApkInstallEvent =
+  | { type: 'started'; packageName: string }
+  | {
+      type: 'progress';
+      packageName: string;
+      downloadedBytes: number;
+      totalBytes: number;
+      percent: number;
+    }
+  | { type: 'downloaded'; packageName: string; sizeBytes: number }
+  | { type: 'installing'; packageName: string }
+  | { type: 'launched'; packageName: string }
+  | { type: 'permission_needed'; packageName: string }
+  | { type: 'cancelled'; packageName: string }
+  | { type: 'resume'; packageName: string; installed: boolean }
+  | { type: 'error'; packageName: string; message: string };
+
 export interface FireTvBridgeApi {
   isFireTvNative: () => boolean;
   getInstalledApps: () => string; // JSON array of NativeFireTvApp
@@ -113,6 +139,19 @@ export interface FireTvBridgeApi {
   stopAirDropServer?: () => boolean;
   setAirDropPinRequired?: (requirePin: boolean) => string;
   regenerateAirDropPin?: () => string;
+  // Native in-launcher APK download & install
+  isAppInstalled?: (packageName: string) => boolean;
+  getApkInstallState?: (packageName: string, apkFileName: string, expectedSha256: string) => string;
+  downloadAndInstallApk?: (
+    packageName: string,
+    url: string,
+    apkFileName: string,
+    expectedSha256: string
+  ) => boolean;
+  cancelApkDownload?: (packageName: string) => boolean;
+  installDownloadedApk?: (packageName: string, apkFileName: string) => boolean;
+  openUnknownSourcesSettings?: () => boolean;
+  openExternalUrl?: (url: string) => boolean;
 }
 
 declare global {
@@ -121,6 +160,7 @@ declare global {
     __onFireTvAppsLoaded?: (json: string) => void;
     __onFireTvStoragePermissionChanged?: () => void;
     __onFireTvAirDropEvent?: (json: string) => void;
+    __onFireTvApkEvent?: (json: string) => void;
   }
 }
 
@@ -486,6 +526,120 @@ export function subscribeAirDropEvents(cb: (event: AirDropEvent) => void): () =>
   return () => {
     if (window.__onFireTvAirDropEvent === handler) {
       delete window.__onFireTvAirDropEvent;
+    }
+  };
+}
+
+export function openNativeUrl(url: string): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.openExternalUrl?.(url));
+  } catch {
+    return false;
+  }
+}
+
+// ── Native in-launcher APK download & install helpers ──
+
+export function hasNativeApkInstaller(): boolean {
+  return isNativeFireTv() && typeof window.FireTVBridge?.downloadAndInstallApk === 'function';
+}
+
+export function isNativeAppInstalled(packageName: string): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.isAppInstalled?.(packageName));
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeApkInstallState(
+  packageName: string,
+  apkFileName: string,
+  expectedSha256: string
+): ApkInstallState | null {
+  if (!hasNativeApkInstaller()) return null;
+  try {
+    const raw = window.FireTVBridge?.getApkInstallState?.(
+      packageName,
+      apkFileName,
+      expectedSha256
+    );
+    if (!raw) return null;
+    return JSON.parse(raw) as ApkInstallState;
+  } catch {
+    return null;
+  }
+}
+
+export function downloadAndInstallNativeApk(
+  packageName: string,
+  url: string,
+  apkFileName: string,
+  expectedSha256: string
+): boolean {
+  if (!hasNativeApkInstaller()) return false;
+  try {
+    return Boolean(
+      window.FireTVBridge?.downloadAndInstallApk?.(
+        packageName,
+        url,
+        apkFileName,
+        expectedSha256
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function cancelNativeApkDownload(packageName: string): boolean {
+  if (!hasNativeApkInstaller()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.cancelApkDownload?.(packageName));
+  } catch {
+    return false;
+  }
+}
+
+export function installDownloadedNativeApk(
+  packageName: string,
+  apkFileName: string
+): boolean {
+  if (!hasNativeApkInstaller()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.installDownloadedApk?.(packageName, apkFileName));
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeUnknownSourcesSettings(): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.openUnknownSourcesSettings?.());
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeApkInstallEvents(
+  cb: (event: ApkInstallEvent) => void
+): () => void {
+  if (!hasNativeApkInstaller()) return () => {};
+  const handler = (json: string) => {
+    try {
+      const parsed = JSON.parse(json) as ApkInstallEvent;
+      if (parsed && parsed.type) cb(parsed);
+    } catch {
+      // ignore malformed event
+    }
+  };
+  window.__onFireTvApkEvent = handler;
+  return () => {
+    if (window.__onFireTvApkEvent === handler) {
+      delete window.__onFireTvApkEvent;
     }
   };
 }

@@ -138,7 +138,8 @@ export function App() {
 
   // Load real installed Fire TV apps asynchronously after first paint
   useEffect(() => {
-    const builtInFiles = DEFAULT_APPS.find((a) => a.id === 'files') ?? DEFAULT_APPS[0];
+    const builtInIptv = DEFAULT_APPS.find((a) => a.id === 'iptv-fire') ?? DEFAULT_APPS[0];
+    const builtInFiles = DEFAULT_APPS.find((a) => a.id === 'files') ?? DEFAULT_APPS[1];
     return subscribeNativeInstalledApps((native) => {
       if (native.length === 0) return;
       const mapped: TvApp[] = native.map((n) => ({
@@ -153,7 +154,16 @@ export function App() {
         iconDataUrl: n.iconDataUrl,
       }));
       const hasFiles = mapped.some((a) => a.packageName === builtInFiles.packageName);
-      setCatalogApps(hasFiles ? mapped : [builtInFiles, ...mapped]);
+      const hasIptv = mapped.some(
+        (a) =>
+          a.packageName === builtInIptv.packageName ||
+          /streamflix|iptv/i.test(a.packageName) ||
+          /streamflix|iptv/i.test(a.label)
+      );
+      const extras: TvApp[] = [];
+      if (!hasIptv) extras.push(builtInIptv);
+      if (!hasFiles) extras.push(builtInFiles);
+      setCatalogApps([...extras, ...mapped]);
     });
   }, []);
 
@@ -714,12 +724,20 @@ export function App() {
         setOverlay({ type: 'file-manager' });
         return;
       }
-      if (isNativeFireTv() && launchNativeApp(app.packageName)) {
-        return;
+      if (isNativeFireTv()) {
+        if (launchNativeApp(app.packageName)) return;
+        if (app.id === 'iptv-fire') {
+          const match = catalogApps.find(
+            (a) =>
+              a.id !== 'iptv-fire' &&
+              (/streamflix|iptv/i.test(a.packageName) || /streamflix|iptv/i.test(a.label))
+          );
+          if (match && launchNativeApp(match.packageName)) return;
+        }
       }
       setOverlay({ type: 'app-launch', app });
     },
-    [prefs.focusSounds]
+    [prefs.focusSounds, catalogApps]
   );
 
   const handleSelectInput = useCallback(
@@ -1405,7 +1423,11 @@ export function App() {
       )}
 
       {overlay?.type === 'app-launch' && (
-        <AppLaunchOverlay app={overlay.app} onClose={() => setOverlay(null)} />
+        <AppLaunchOverlay
+          app={overlay.app}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
       )}
 
       {overlay?.type === 'file-manager' && (

@@ -316,6 +316,16 @@ export const AirDropOverlay: React.FC<AirDropOverlayProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* Honest iPhone note explaining Camera QR vs Apple's closed AirDrop sheet */}
+                <div className="mt-4 rounded-[14px] border border-white/12 bg-black/20 px-4 py-3 text-left text-[12px] leading-relaxed">
+                  <div className="font-semibold">Using an iPhone?</div>
+                  <p className="theme-muted-text mt-0.5">
+                    Apple&apos;s built-in AirDrop menu only shows Apple devices. Open your{' '}
+                    <strong>iPhone Camera</strong> and scan the QR code (or type the address in{' '}
+                    <strong>Safari</strong>) to send Photos, Videos, or Files directly to your Fire TV.
+                  </p>
+                </div>
               </div>
             </div>
 

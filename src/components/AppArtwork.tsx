@@ -323,6 +323,39 @@ export const AppArtwork: React.FC<AppArtworkProps> = ({ app, special }) => {
         </svg>
       );
 
+    case 'iptv-fire':
+      return (
+        <svg viewBox="0 0 210 86" className="block h-[60%] w-auto max-w-[84%] drop-shadow-[0_4px_12px_rgba(0,0,0,0.4)]" aria-hidden="true">
+          <rect x="10" y="16" width="50" height="38" rx="9" fill="none" stroke="#FFFFFF" strokeWidth="4.2" />
+          <polygon points="30,26 45,35 30,44" fill="#38BDF8" />
+          <line x1="23" y1="64" x2="47" y2="64" stroke="#FFFFFF" strokeWidth="4.2" strokeLinecap="round" />
+          <text
+            x="136"
+            y="45"
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize="28"
+            fontWeight="800"
+            fontFamily="var(--font-display)"
+            letterSpacing="-0.8"
+          >
+            StreamFlix
+          </text>
+          <text
+            x="136"
+            y="64"
+            textAnchor="middle"
+            fill="#7DD3FC"
+            fontSize="12"
+            fontWeight="700"
+            fontFamily="var(--font-display)"
+            letterSpacing="2.4"
+          >
+            IPTV PLAYER
+          </text>
+        </svg>
+      );
+
     case 'files':
       return (
         <svg viewBox="0 0 24 24" className="block h-[58%] w-auto max-w-[60%] drop-shadow-[0_4px_12px_rgba(0,0,0,0.35)]" aria-hidden="true">

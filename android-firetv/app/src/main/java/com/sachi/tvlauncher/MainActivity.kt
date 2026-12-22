@@ -48,9 +48,16 @@ import android.widget.TextView
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
@@ -68,6 +75,7 @@ class MainActivity : Activity() {
     private var errorText: TextView? = null
     private var triedBaseUrlFallback = false
     private var airDropServer: AirDropServer? = null
+    private var fireTvBridge: FireTvBridge? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,9 +148,14 @@ class MainActivity : Activity() {
                     dispatchAirDropEvent(event.toString())
                 }.also { airDropServer = it }
 
-                addJavascriptInterface(FireTvBridge(this@MainActivity, server) { json ->
-                    dispatchAppsToWebView(json)
-                }, "FireTVBridge")
+                val bridge = FireTvBridge(
+                    activity = this@MainActivity,
+                    airDropServer = server,
+                    onAppsLoaded = { json -> dispatchAppsToWebView(json) },
+                    onApkEvent = { json -> dispatchApkEvent(json) }
+                )
+                fireTvBridge = bridge
+                addJavascriptInterface(bridge, "FireTVBridge")
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -344,6 +357,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dispatchApkEvent(json: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val wv = webView ?: return@runOnUiThread
+            val quoted = JSONObject.quote(json)
+            wv.evaluateJavascript(
+                "try{if(window.__onFireTvApkEvent){window.__onFireTvApkEvent($quoted);}}catch(e){console.error(e);}",
+                null
+            )
+        }
+    }
+
     private fun getWebViewVersionString(): String {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -412,6 +437,7 @@ class MainActivity : Activity() {
             HomeRedirectService.clearAllowDefaultHome()
         }
         notifyStoragePermissionChanged()
+        fireTvBridge?.onHostResume()
     }
 
     override fun onRequestPermissionsResult(
@@ -630,11 +656,17 @@ class MainActivity : Activity() {
 class FireTvBridge(
     private val activity: Activity,
     private val airDropServer: AirDropServer,
-    private val onAppsLoaded: (String) -> Unit
+    private val onAppsLoaded: (String) -> Unit,
+    private val onApkEvent: (String) -> Unit
 ) {
     private val context: Context = activity.applicationContext
     private val prefs = context.getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE)
     private val loading = AtomicBoolean(false)
+    private val activeApkCancels = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeApkProgress = ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var pendingInstallPackage: String? = null
 
     @Volatile
     private var cachedAppsJson: String? = null
@@ -1400,6 +1432,408 @@ class FireTvBridge(
         } catch (_: Throwable) {
             getAirDropStatus()
         }
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+        return try {
+            val uri = Uri.parse(url.trim())
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") return false
+            val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intent.resolveActivity(context.packageManager) != null) {
+                HomeRedirectService.markExternalAppLaunched()
+                context.startActivity(intent)
+                true
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // ── Native in-launcher APK download & install bridge ──
+
+    fun onHostResume() {
+        val pkg = pendingInstallPackage ?: return
+        val installed = isAppInstalled(pkg)
+        if (installed) {
+            pendingInstallPackage = null
+            cachedAppsJson = null
+            requestInstalledAppsAsync()
+        }
+        val payload = JSONObject().apply {
+            put("type", "resume")
+            put("packageName", pkg)
+            put("installed", installed)
+        }
+        onApkEvent(payload.toString())
+    }
+
+    private fun apkCacheDir(): File {
+        return File(context.cacheDir, "apk_installers").apply { mkdirs() }
+    }
+
+    private fun sanitizeApkFileName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (!Regex("^[A-Za-z0-9._-]+\\.apk$").matches(trimmed)) return null
+        if (trimmed.contains("..")) return null
+        return trimmed
+    }
+
+    private fun sha256OfFile(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(32 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun canInstallUnknownApps(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                context.packageManager.canRequestPackageInstalls()
+            } catch (_: Throwable) {
+                true
+            }
+        } else {
+            true
+        }
+    }
+
+    private fun launchInstallerForFile(packageName: String, apkFile: File): Boolean {
+        return try {
+            if (!apkFile.exists() || !apkFile.isFile) return false
+            pendingInstallPackage = packageName
+            if (!canInstallUnknownApps()) {
+                val event = JSONObject().apply {
+                    put("type", "permission_needed")
+                    put("packageName", packageName)
+                }
+                onApkEvent(event.toString())
+                openUnknownSourcesSettings()
+                return false
+            }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            HomeRedirectService.markExternalAppLaunched()
+            context.startActivity(intent)
+            val event = JSONObject().apply {
+                put("type", "installing")
+                put("packageName", packageName)
+            }
+            onApkEvent(event.toString())
+            true
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "launchInstallerForFile failed", t)
+            val event = JSONObject().apply {
+                put("type", "error")
+                put("packageName", packageName)
+                put("message", t.message ?: "Could not open Android installer")
+            }
+            onApkEvent(event.toString())
+            false
+        }
+    }
+
+    private fun emitApkError(packageName: String, message: String) {
+        val event = JSONObject().apply {
+            put("type", "error")
+            put("packageName", packageName)
+            put("message", message)
+        }
+        onApkEvent(event.toString())
+    }
+
+    @JavascriptInterface
+    fun isAppInstalled(packageName: String): Boolean {
+        return try {
+            val pm = context.packageManager
+            pm.getLeanbackLaunchIntentForPackage(packageName) != null ||
+                pm.getLaunchIntentForPackage(packageName) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun getApkInstallState(
+        packageName: String,
+        apkFileName: String,
+        expectedSha256: String
+    ): String {
+        val safeName = sanitizeApkFileName(apkFileName)
+        val file = safeName?.let { File(apkCacheDir(), it) }
+        val exists = file != null && file.exists() && file.isFile && file.length() > 100_000L
+        val verified = exists && (
+            expectedSha256.isBlank() ||
+                try {
+                    sha256OfFile(file!!).equals(expectedSha256.trim(), ignoreCase = true)
+                } catch (_: Throwable) {
+                    false
+                }
+            )
+        val downloading = activeApkCancels.containsKey(packageName)
+        return JSONObject().apply {
+            put("installed", isAppInstalled(packageName))
+            put("downloaded", verified)
+            put("sizeBytes", if (verified) file!!.length() else 0L)
+            put("canRequestInstalls", canInstallUnknownApps())
+            put("downloading", downloading)
+            put("progressPercent", activeApkProgress[packageName] ?: 0)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun openUnknownSourcesSettings(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                HomeRedirectService.markExternalAppLaunched()
+                context.startActivity(intent)
+                true
+            } else {
+                true
+            }
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "openUnknownSourcesSettings failed", t)
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun installDownloadedApk(packageName: String, apkFileName: String): Boolean {
+        val safeName = sanitizeApkFileName(apkFileName) ?: return false
+        val file = File(apkCacheDir(), safeName)
+        return launchInstallerForFile(packageName, file)
+    }
+
+    @JavascriptInterface
+    fun cancelApkDownload(packageName: String): Boolean {
+        val flag = activeApkCancels[packageName] ?: return false
+        flag.set(true)
+        return true
+    }
+
+    @JavascriptInterface
+    fun downloadAndInstallApk(
+        packageName: String,
+        url: String,
+        apkFileName: String,
+        expectedSha256: String
+    ): Boolean {
+        if (isAppInstalled(packageName)) {
+            if (launchApp(packageName)) {
+                onApkEvent(
+                    JSONObject().apply {
+                        put("type", "launched")
+                        put("packageName", packageName)
+                    }.toString()
+                )
+                return true
+            }
+        }
+
+        val safeName = sanitizeApkFileName(apkFileName)
+        if (safeName == null) {
+            emitApkError(packageName, "Invalid APK filename")
+            return false
+        }
+        val trimmedUrl = url.trim()
+        if (!trimmedUrl.startsWith("https://", ignoreCase = true)) {
+            emitApkError(packageName, "Only HTTPS APK downloads are allowed")
+            return false
+        }
+
+        val cancelFlag = AtomicBoolean(false)
+        if (activeApkCancels.putIfAbsent(packageName, cancelFlag) != null) {
+            return true
+        }
+        activeApkProgress[packageName] = 0
+
+        Thread {
+            var conn: HttpURLConnection? = null
+            val destFile = File(apkCacheDir(), safeName)
+            val partFile = File(apkCacheDir(), "$safeName.part")
+            try {
+                // Skip download if a verified copy is already cached
+                if (destFile.exists() && destFile.isFile && destFile.length() > 100_000L) {
+                    val hashOk = expectedSha256.isBlank() ||
+                        sha256OfFile(destFile).equals(expectedSha256.trim(), ignoreCase = true)
+                    if (hashOk) {
+                        onApkEvent(
+                            JSONObject().apply {
+                                put("type", "downloaded")
+                                put("packageName", packageName)
+                                put("sizeBytes", destFile.length())
+                            }.toString()
+                        )
+                        launchInstallerForFile(packageName, destFile)
+                        return@Thread
+                    } else {
+                        destFile.delete()
+                    }
+                }
+
+                onApkEvent(
+                    JSONObject().apply {
+                        put("type", "started")
+                        put("packageName", packageName)
+                    }.toString()
+                )
+
+                var currentUrl = trimmedUrl
+                var redirects = 0
+                while (true) {
+                    if (cancelFlag.get()) {
+                        onApkEvent(
+                            JSONObject().apply {
+                                put("type", "cancelled")
+                                put("packageName", packageName)
+                            }.toString()
+                        )
+                        return@Thread
+                    }
+                    val parsed = URL(currentUrl)
+                    if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                        throw IOException("Blocked non-HTTPS redirect")
+                    }
+                    conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        requestMethod = "GET"
+                        setRequestProperty("User-Agent", "FireTV-Apple-Launcher/2.1")
+                        setRequestProperty("Accept", "application/vnd.android.package-archive,*/*")
+                    }
+                    conn!!.connect()
+                    val code = conn!!.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val loc = conn!!.getHeaderField("Location")
+                            ?: throw IOException("Redirect without location header")
+                        val nextUrl = URL(parsed, loc).toString()
+                        conn!!.disconnect()
+                        conn = null
+                        redirects++
+                        if (redirects > 8) throw IOException("Too many redirects")
+                        currentUrl = nextUrl
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw IOException("Download failed (HTTP $code)")
+                    }
+                    break
+                }
+
+                val activeConn = conn ?: throw IOException("No active download connection")
+                val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    activeConn.contentLengthLong
+                } else {
+                    activeConn.contentLength.toLong()
+                }
+
+                if (partFile.exists()) partFile.delete()
+                val md = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(32 * 1024)
+                var downloaded = 0L
+                var lastEmitMs = 0L
+
+                BufferedInputStream(activeConn.inputStream).use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        while (true) {
+                            if (cancelFlag.get()) {
+                                partFile.delete()
+                                onApkEvent(
+                                    JSONObject().apply {
+                                        put("type", "cancelled")
+                                        put("packageName", packageName)
+                                    }.toString()
+                                )
+                                return@Thread
+                            }
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            md.update(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 150L || (totalBytes > 0 && downloaded >= totalBytes)) {
+                                lastEmitMs = now
+                                val pct = if (totalBytes > 0) {
+                                    ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    -1
+                                }
+                                if (pct >= 0) activeApkProgress[packageName] = pct
+                                onApkEvent(
+                                    JSONObject().apply {
+                                        put("type", "progress")
+                                        put("packageName", packageName)
+                                        put("downloadedBytes", downloaded)
+                                        put("totalBytes", totalBytes)
+                                        put("percent", pct)
+                                    }.toString()
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                val digest = md.digest().joinToString("") { "%02x".format(it) }
+                if (expectedSha256.isNotBlank() && !digest.equals(expectedSha256.trim(), ignoreCase = true)) {
+                    partFile.delete()
+                    emitApkError(packageName, "Downloaded APK failed integrity check. Please retry.")
+                    return@Thread
+                }
+
+                if (destFile.exists()) destFile.delete()
+                if (!partFile.renameTo(destFile)) {
+                    partFile.copyTo(destFile, overwrite = true)
+                    partFile.delete()
+                }
+
+                onApkEvent(
+                    JSONObject().apply {
+                        put("type", "downloaded")
+                        put("packageName", packageName)
+                        put("sizeBytes", destFile.length())
+                    }.toString()
+                )
+                launchInstallerForFile(packageName, destFile)
+            } catch (t: Throwable) {
+                Log.e("FireTVLauncher", "downloadAndInstallApk failed", t)
+                try {
+                    if (partFile.exists()) partFile.delete()
+                } catch (_: Throwable) {
+                }
+                emitApkError(packageName, t.message ?: "Failed to download APK")
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+                activeApkCancels.remove(packageName)
+                activeApkProgress.remove(packageName)
+            }
+        }.start()
+        return true
     }
 
     @JavascriptInterface

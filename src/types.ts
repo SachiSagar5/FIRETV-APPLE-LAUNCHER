@@ -51,6 +51,10 @@ export interface TvApp {
   monogram: string;
   tagline: string;
   iconDataUrl?: string;
+  apkUrl?: string;
+  apkFileName?: string;
+  apkSha256?: string;
+  apkSizeBytes?: number;
 }
 
 export interface FeaturedItem {

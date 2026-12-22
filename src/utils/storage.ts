@@ -98,7 +98,10 @@ export function loadDockPackages(profileId: string): string[] {
     const raw = localStorage.getItem(DOCK_PREFIX + profileId);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as string[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((p) =>
+      p === 'com.sachi.iptvplayer' ? 'com.aistudio.streamflix.vxqmrk' : p
+    );
   } catch {
     return [];
   }

@@ -723,6 +723,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             {category === 'About' && (
               <>
                 <PillRow label="TV Launcher" value="Version 2.2 (Fire TV)" chevron={false} />
+                <PillRow label="Credit" value="Built by sachisagar" chevron={false} />
                 <PillRow
                   label="Featured Content"
                   value="Open movies (CC-BY) + optional TMDB"

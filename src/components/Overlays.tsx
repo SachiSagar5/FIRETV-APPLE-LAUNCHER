@@ -5,6 +5,16 @@ import { AppTile } from './AppTile';
 import { AppArtwork } from './AppArtwork';
 import { gradientCss } from '../data/palettes';
 import { TV_INPUT_PORTS } from '../data/inputs';
+import {
+  cancelNativeApkDownload,
+  downloadAndInstallNativeApk,
+  getNativeApkInstallState,
+  hasNativeApkInstaller,
+  installDownloadedNativeApk,
+  launchNativeApp,
+  openNativeUnknownSourcesSettings,
+  subscribeApkInstallEvents,
+} from '../utils/firetvBridge';
 
 /* ----------------------------------------------------------- Glass Context Menu */
 export const ContextMenuModal: React.FC<{
@@ -728,34 +738,321 @@ export const AppInfoModal: React.FC<{
   </div>
 );
 
-/* ----------------------------------------------------------- Full-screen App Launch View */
+/* ----------------------------------------------------------- Full-screen App Launch / In-Launcher APK Installer View */
+type ApkPhase =
+  | 'idle'
+  | 'downloading'
+  | 'ready'
+  | 'permission'
+  | 'installing'
+  | 'installed'
+  | 'error';
+
+function formatMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0.0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const AppLaunchOverlay: React.FC<{
   app: TvApp;
   onClose: () => void;
-}> = ({ app, onClose }) => (
-  <div
-    className="fixed inset-0 z-[65] flex flex-col items-center justify-center animate-apple-launch text-white"
-    style={{ background: gradientCss(app.colors, 145) }}
-  >
-    <div className="pointer-events-none absolute inset-0 bg-black/25" />
-    <div className="relative z-10 flex flex-col items-center text-center px-6">
-      <div className="animate-apple-badge flex h-36 w-64 items-center justify-center rounded-[28px] bg-white/12 p-5 backdrop-blur-md border border-white/25 shadow-2xl">
-        <AppArtwork app={app} />
+  onNotify?: (msg: string) => void;
+}> = ({ app, onClose, onNotify }) => {
+  const hasApk = Boolean(app.apkUrl && app.apkFileName);
+  const nativeInstaller = hasApk && hasNativeApkInstaller();
+
+  const [phase, setPhase] = useState<ApkPhase>('idle');
+  const [percent, setPercent] = useState<number>(0);
+  const [downloadedBytes, setDownloadedBytes] = useState<number>(0);
+  const [totalBytes, setTotalBytes] = useState<number>(app.apkSizeBytes ?? 0);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const autoStartedRef = useRef(false);
+  const primaryBtnRef = useRef<HTMLButtonElement>(null);
+
+  const startDownloadAndInstall = useCallback(() => {
+    if (!nativeInstaller || !app.apkUrl || !app.apkFileName) return;
+    setErrorMsg('');
+    setPhase('downloading');
+    const started = downloadAndInstallNativeApk(
+      app.packageName,
+      app.apkUrl,
+      app.apkFileName,
+      app.apkSha256 ?? ''
+    );
+    if (!started) {
+      setPhase('error');
+      setErrorMsg('Could not start in-launcher APK download.');
+    }
+  }, [nativeInstaller, app.packageName, app.apkUrl, app.apkFileName, app.apkSha256]);
+
+  useEffect(() => {
+    if (!nativeInstaller || !app.apkFileName) return;
+
+    const initial = getNativeApkInstallState(
+      app.packageName,
+      app.apkFileName,
+      app.apkSha256 ?? ''
+    );
+    if (initial?.installed) {
+      setPhase('installed');
+      if (launchNativeApp(app.packageName)) {
+        onClose();
+      }
+      return;
+    }
+
+    if (initial?.downloading) {
+      setPhase('downloading');
+      setPercent(initial.progressPercent >= 0 ? initial.progressPercent : 0);
+    } else if (initial?.downloaded) {
+      setDownloadedBytes(initial.sizeBytes);
+      setTotalBytes(initial.sizeBytes || (app.apkSizeBytes ?? 0));
+      setPercent(100);
+      if (!autoStartedRef.current) {
+        autoStartedRef.current = true;
+        setPhase(initial.canRequestInstalls ? 'installing' : 'permission');
+        installDownloadedNativeApk(app.packageName, app.apkFileName);
+      } else {
+        setPhase('ready');
+      }
+    } else if (!autoStartedRef.current) {
+      autoStartedRef.current = true;
+      startDownloadAndInstall();
+    }
+
+    return subscribeApkInstallEvents((ev) => {
+      if (ev.packageName && ev.packageName !== app.packageName) return;
+      switch (ev.type) {
+        case 'started':
+          setErrorMsg('');
+          setPhase('downloading');
+          setPercent(0);
+          setDownloadedBytes(0);
+          break;
+        case 'progress':
+          setPhase('downloading');
+          setDownloadedBytes(ev.downloadedBytes);
+          if (ev.totalBytes > 0) setTotalBytes(ev.totalBytes);
+          setPercent(ev.percent >= 0 ? ev.percent : 0);
+          break;
+        case 'downloaded':
+          setPercent(100);
+          setDownloadedBytes(ev.sizeBytes);
+          setTotalBytes(ev.sizeBytes);
+          setPhase('ready');
+          break;
+        case 'permission_needed':
+          setPhase('permission');
+          break;
+        case 'installing':
+          setPhase('installing');
+          break;
+        case 'launched':
+          setPhase('installed');
+          onClose();
+          break;
+        case 'cancelled':
+          setPhase('idle');
+          break;
+        case 'resume':
+          if (ev.installed) {
+            setPhase('installed');
+            onNotify?.(`${app.label} installed — launching…`);
+            if (launchNativeApp(app.packageName)) {
+              onClose();
+            }
+          } else if (app.apkFileName) {
+            const refreshed = getNativeApkInstallState(
+              app.packageName,
+              app.apkFileName,
+              app.apkSha256 ?? ''
+            );
+            if (refreshed?.downloaded) {
+              setPhase(refreshed.canRequestInstalls ? 'ready' : 'permission');
+            }
+          }
+          break;
+        case 'error':
+          setPhase('error');
+          setErrorMsg(ev.message || 'APK download failed.');
+          break;
+      }
+    });
+  }, [
+    nativeInstaller,
+    app.packageName,
+    app.apkFileName,
+    app.apkSha256,
+    app.apkSizeBytes,
+    app.label,
+    onClose,
+    onNotify,
+    startDownloadAndInstall,
+  ]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      primaryBtnRef.current?.focus();
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [phase]);
+
+  const statusLine = (() => {
+    if (!hasApk) {
+      return 'Web preview mode · Press Escape or Return Home to exit';
+    }
+    if (!nativeInstaller) {
+      return `Open on Fire TV to automatically download and run ${app.label} v${app.version} right inside the launcher`;
+    }
+    switch (phase) {
+      case 'downloading':
+        return `Downloading ${app.label} v${app.version} (${formatMb(downloadedBytes)} / ${formatMb(totalBytes)})…`;
+      case 'ready':
+        return `${app.label} v${app.version} downloaded and verified. Ready to install and run.`;
+      case 'permission':
+        return 'Enable “Install unknown apps” for TV Launcher, then tap Install & Run.';
+      case 'installing':
+        return `Confirm the Android prompt to finish installing ${app.label}. It will launch automatically when done.`;
+      case 'installed':
+        return `${app.label} is installed — launching now…`;
+      case 'error':
+        return errorMsg || `Could not download ${app.label} v${app.version}.`;
+      default:
+        return `Ready to download and run ${app.label} v${app.version} (${formatMb(totalBytes)}) inside the launcher.`;
+    }
+  })();
+
+  const handleCancel = () => {
+    if (nativeInstaller && phase === 'downloading') {
+      cancelNativeApkDownload(app.packageName);
+    }
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[65] flex flex-col items-center justify-center animate-apple-launch text-white"
+      style={{ background: gradientCss(app.colors, 145) }}
+      data-remote-scope="true"
+    >
+      <div className="pointer-events-none absolute inset-0 bg-black/25" />
+      <div className="relative z-10 flex flex-col items-center text-center px-6">
+        <div className="animate-apple-badge flex h-36 w-64 items-center justify-center rounded-[28px] bg-white/12 p-5 backdrop-blur-md border border-white/25 shadow-2xl">
+          <AppArtwork app={app} />
+        </div>
+        <h2 className="mt-6 font-display text-[36px] font-bold tracking-tight">
+          {app.label}
+        </h2>
+        <p className="mt-2 max-w-md text-[15px] text-white/80">{app.tagline}</p>
+        <p className="mt-1.5 max-w-md text-[13px] text-white/70">{statusLine}</p>
+
+        {nativeInstaller && (phase === 'downloading' || phase === 'installing' || phase === 'ready') && (
+          <div className="mt-5 w-72">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white/20">
+              <div
+                className="h-full rounded-full bg-white transition-all duration-150"
+                style={{
+                  width: `${phase === 'downloading' ? Math.max(4, percent) : 100}%`,
+                }}
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] font-medium text-white/70">
+              <span>
+                {phase === 'downloading'
+                  ? 'Downloading APK'
+                  : phase === 'installing'
+                    ? 'Installing on Fire TV'
+                    : 'Verified APK Ready'}
+              </span>
+              <span>{phase === 'downloading' ? `${percent}%` : '100%'}</span>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          {nativeInstaller && phase === 'installed' && (
+            <button
+              ref={primaryBtnRef}
+              type="button"
+              onClick={() => {
+                if (launchNativeApp(app.packageName)) onClose();
+              }}
+              className="rounded-full bg-white px-7 py-2.5 text-[14px] font-semibold text-[#111116] shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
+            >
+              Open {app.label}
+            </button>
+          )}
+
+          {nativeInstaller && phase === 'permission' && (
+            <>
+              <button
+                ref={primaryBtnRef}
+                type="button"
+                onClick={() => openNativeUnknownSourcesSettings()}
+                className="rounded-full bg-white px-7 py-2.5 text-[14px] font-semibold text-[#111116] shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
+              >
+                Allow App Installs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (app.apkFileName) {
+                    setPhase('installing');
+                    installDownloadedNativeApk(app.packageName, app.apkFileName);
+                  }
+                }}
+                className="rounded-full border border-white/35 bg-white/15 px-7 py-2.5 text-[14px] font-semibold text-white shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
+              >
+                Install &amp; Run
+              </button>
+            </>
+          )}
+
+          {nativeInstaller && (phase === 'ready' || phase === 'installing') && (
+            <button
+              ref={primaryBtnRef}
+              type="button"
+              onClick={() => {
+                if (app.apkFileName) {
+                  setPhase('installing');
+                  installDownloadedNativeApk(app.packageName, app.apkFileName);
+                }
+              }}
+              className="rounded-full bg-white px-7 py-2.5 text-[14px] font-semibold text-[#111116] shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
+            >
+              {phase === 'installing' ? 'Open Installer Again' : 'Install & Run'}
+            </button>
+          )}
+
+          {nativeInstaller && (phase === 'error' || phase === 'idle') && (
+            <button
+              ref={primaryBtnRef}
+              type="button"
+              onClick={startDownloadAndInstall}
+              className="rounded-full bg-white px-7 py-2.5 text-[14px] font-semibold text-[#111116] shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
+            >
+              {phase === 'error' ? 'Retry Download' : `Download & Run v${app.version}`}
+            </button>
+          )}
+
+          <button
+            ref={
+              !nativeInstaller || phase === 'downloading'
+                ? primaryBtnRef
+                : undefined
+            }
+            type="button"
+            onClick={handleCancel}
+            className={`rounded-full px-7 py-2.5 text-[14px] font-semibold shadow-xl transition-transform hover:scale-[1.05] cursor-pointer ${
+              nativeInstaller && phase !== 'downloading'
+                ? 'border border-white/35 bg-white/15 text-white hover:bg-white/25'
+                : 'bg-white text-[#111116]'
+            }`}
+          >
+            {nativeInstaller && phase === 'downloading' ? 'Cancel Download' : 'Return Home'}
+          </button>
+        </div>
       </div>
-      <h2 className="mt-6 font-display text-[36px] font-bold tracking-tight">
-        {app.label}
-      </h2>
-      <p className="mt-2 max-w-md text-[15px] text-white/80">{app.tagline}</p>
-      <p className="mt-1 text-[13px] text-white/60">
-        Web preview mode · Press Escape or Return Home to exit
-      </p>
-      <button
-        type="button"
-        onClick={onClose}
-        className="mt-8 rounded-full bg-white px-7 py-2.5 text-[14px] font-semibold text-[#111116] shadow-xl transition-transform hover:scale-[1.05] cursor-pointer"
-      >
-        Return Home
-      </button>
     </div>
-  </div>
-);
+  );
+};

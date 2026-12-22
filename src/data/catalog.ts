@@ -87,6 +87,21 @@ export const FEATURED_ITEMS: FeaturedItem[] = [
  */
 export const DEFAULT_APPS: TvApp[] = [
   {
+    id: 'iptv-fire',
+    label: 'StreamFlix',
+    packageName: 'com.aistudio.streamflix.vxqmrk',
+    category: 'Streaming',
+    version: '1.1.25',
+    colors: ['#071A38', '#1447A0', '#0EA5E9'],
+    monogram: 'SF',
+    tagline: 'StreamFlix IPTV Player for Fire TV · v1.1.25',
+    apkUrl:
+      'https://github.com/SachiSagar5/IPTVPLAYER-FIRE/releases/download/v1.1.25/StreamFlix-v1.1.25.apk',
+    apkFileName: 'StreamFlix-v1.1.25.apk',
+    apkSha256: 'd92fbcc4bb7a1f99909703e5e24554784faef1e3a6fde6a667f9ebfc25256ebd',
+    apkSizeBytes: 17003417,
+  },
+  {
     id: 'files',
     label: 'File Manager',
     packageName: 'com.sachi.files',
@@ -269,9 +284,9 @@ export const DEFAULT_APPS: TvApp[] = [
 ];
 
 export const DEFAULT_DOCK_PACKAGES = [
+  'com.aistudio.streamflix.vxqmrk',
   'com.amazon.avod',
   'com.netflix.ninja',
   'com.google.android.youtube.tv',
-  'com.disney.disneyplus',
   'com.sachi.files',
 ];

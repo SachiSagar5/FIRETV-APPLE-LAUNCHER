@@ -1,6 +1,8 @@
 package com.sachi.tvlauncher
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
@@ -54,6 +56,9 @@ class AirDropServer(
 
     @Volatile
     private var requirePin: Boolean = true
+
+    private var nsdManager: NsdManager? = null
+    private var nsdListener: NsdManager.RegistrationListener? = null
 
     private val receivedHistory = Collections.synchronizedList(ArrayList<JSONObject>())
 
@@ -200,6 +205,8 @@ class AirDropServer(
             start()
         }
 
+        registerNsdService(boundPort)
+
         val status = getStatusJson()
         emit(status)
         return status
@@ -207,6 +214,7 @@ class AirDropServer(
 
     @Synchronized
     fun stop() {
+        unregisterNsdService()
         if (!running.getAndSet(false)) {
             emit(getStatusJson())
             return
@@ -218,6 +226,45 @@ class AirDropServer(
         serverSocket = null
         acceptThread = null
         emit(getStatusJson())
+    }
+
+    private fun registerNsdService(port: Int) {
+        try {
+            val mgr = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+            val info = NsdServiceInfo().apply {
+                serviceName = "Fire TV AirDrop"
+                serviceType = "_http._tcp."
+                setPort(port)
+            }
+            val listener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) {
+                    Log.i(TAG, "Bonjour/mDNS registered: ${serviceInfo?.serviceName}")
+                }
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                    Log.w(TAG, "Bonjour/mDNS registration failed: $errorCode")
+                }
+                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) {}
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
+            }
+            mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            nsdManager = mgr
+            nsdListener = listener
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not register NSD service: ${t.message}")
+        }
+    }
+
+    private fun unregisterNsdService() {
+        val mgr = nsdManager
+        val listener = nsdListener
+        nsdManager = null
+        nsdListener = null
+        if (mgr != null && listener != null) {
+            try {
+                mgr.unregisterService(listener)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun emit(obj: JSONObject) {
@@ -293,9 +340,15 @@ class AirDropServer(
                         writeJsonError(output, 403, "Invalid or missing PIN")
                         return
                     }
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                        output.flush()
+                    }
                     val rawName = queryParams["name"] ?: headers["x-file-name"] ?: "airdrop_file"
+                    val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
                     val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
-                    handleUpload(input, output, rawName, contentLength, senderIp)
+                    val hintTotal = headers["x-file-size"]?.toLongOrNull() ?: contentLength
+                    handleUpload(input, output, rawName, contentLength, hintTotal, isChunked, senderIp)
                 }
                 else -> {
                     writeJsonError(output, 404, "Not found")
@@ -311,14 +364,27 @@ class AirDropServer(
         }
     }
 
+    private fun readLineAscii(input: BufferedInputStream): String? {
+        val baos = ByteArrayOutputStream()
+        while (baos.size() < 2048) {
+            val b = input.read()
+            if (b == -1) return if (baos.size() == 0) null else baos.toString("ISO-8859-1")
+            if (b == '\n'.code) break
+            if (b != '\r'.code) baos.write(b)
+        }
+        return baos.toString("ISO-8859-1")
+    }
+
     private fun handleUpload(
         input: BufferedInputStream,
         output: BufferedOutputStream,
         rawName: String,
         contentLength: Long,
+        hintTotal: Long,
+        isChunked: Boolean,
         senderIp: String
     ) {
-        if (contentLength <= 0L) {
+        if (!isChunked && contentLength <= 0L) {
             writeJsonError(output, 400, "Empty upload or missing Content-Length")
             return
         }
@@ -337,39 +403,77 @@ class AirDropServer(
         }
 
         val buffer = ByteArray(16 * 1024)
-        var remaining = contentLength
         var received = 0L
         var lastEmit = 0L
         var completed = false
 
         try {
             FileOutputStream(target).use { fos ->
-                while (remaining > 0L) {
-                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                    val n = input.read(buffer, 0, toRead)
-                    if (n <= 0) break
-                    fos.write(buffer, 0, n)
-                    remaining -= n
-                    received += n
+                if (isChunked) {
+                    while (true) {
+                        val sizeLine = readLineAscii(input)?.trim() ?: break
+                        val semi = sizeLine.indexOf(';')
+                        val hex = (if (semi >= 0) sizeLine.substring(0, semi) else sizeLine).trim()
+                        val chunkSize = hex.toLongOrNull(16) ?: break
+                        if (chunkSize == 0L) break
+                        if (received + chunkSize > MAX_FILE_BYTES) {
+                            throw IllegalStateException("File exceeds 4 GB limit")
+                        }
+                        var left = chunkSize
+                        while (left > 0L) {
+                            val toRead = minOf(buffer.size.toLong(), left).toInt()
+                            val n = input.read(buffer, 0, toRead)
+                            if (n <= 0) throw IllegalStateException("Transfer interrupted")
+                            fos.write(buffer, 0, n)
+                            left -= n
+                            received += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 180L) {
+                                lastEmit = now
+                                emit(JSONObject().apply {
+                                    put("type", "progress")
+                                    put("name", target.name)
+                                    put("receivedBytes", received)
+                                    put("totalBytes", maxOf(hintTotal, received))
+                                    put("senderIp", senderIp)
+                                })
+                            }
+                        }
+                        // Consume trailing CRLF after chunk body
+                        readLineAscii(input)
+                    }
+                } else {
+                    var remaining = contentLength
+                    while (remaining > 0L) {
+                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                        val n = input.read(buffer, 0, toRead)
+                        if (n <= 0) break
+                        fos.write(buffer, 0, n)
+                        remaining -= n
+                        received += n
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmit >= 180L || remaining == 0L) {
-                        lastEmit = now
-                        emit(JSONObject().apply {
-                            put("type", "progress")
-                            put("name", target.name)
-                            put("receivedBytes", received)
-                            put("totalBytes", contentLength)
-                            put("senderIp", senderIp)
-                        })
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 180L || remaining == 0L) {
+                            lastEmit = now
+                            emit(JSONObject().apply {
+                                put("type", "progress")
+                                put("name", target.name)
+                                put("receivedBytes", received)
+                                put("totalBytes", contentLength)
+                                put("senderIp", senderIp)
+                            })
+                        }
+                    }
+                    if (remaining > 0L) {
+                        throw IllegalStateException("Transfer interrupted")
                     }
                 }
                 fos.flush()
             }
 
-            if (remaining > 0L) {
+            if (received <= 0L) {
                 target.delete()
-                writeJsonError(output, 400, "Transfer interrupted")
+                writeJsonError(output, 400, "No file data received")
                 return
             }
 
@@ -534,19 +638,29 @@ class AirDropServer(
     }
 
     private fun findLocalIpAddress(): String {
-        // 1. Prefer active non-loopback IPv4 interface (Wi-Fi or Ethernet)
+        // 1. Prefer real Wi-Fi / Ethernet IPv4 (skip VPN, cellular, and P2P interfaces)
         try {
             val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            var fallbackIp: String? = null
             for (intf in interfaces) {
                 if (!intf.isUp || intf.isLoopback) continue
+                val ifName = intf.name.lowercase(Locale.US)
+                if (ifName.startsWith("tun") || ifName.startsWith("ppp") || ifName.startsWith("rmnet") || ifName.startsWith("dummy")) {
+                    continue
+                }
                 val addrs = Collections.list(intf.inetAddresses)
                 for (addr in addrs) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (!ip.startsWith("169.254.")) return ip
+                        if (ip.startsWith("169.254.")) continue
+                        if (ifName.startsWith("wlan") || ifName.startsWith("eth")) {
+                            return ip
+                        }
+                        if (fallbackIp == null) fallbackIp = ip
                     }
                 }
             }
+            if (fallbackIp != null) return fallbackIp
         } catch (_: Throwable) {
         }
 
@@ -591,19 +705,23 @@ class AirDropServer(
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>AirDrop to $dev</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-title" content="TV Drop"/>
+<title>Send to $dev</title>
 <style>
-  *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-  body{margin:0;min-height:100vh;background:linear-gradient(155deg,#08152B 0%,#050912 100%);color:#fff;display:flex;justify-content:center;padding:24px 16px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  body{margin:0;min-height:100vh;background:linear-gradient(155deg,#08152B 0%,#050912 100%);color:#fff;display:flex;justify-content:center;padding:24px 16px 40px}
   .wrap{width:100%;max-width:460px}
-  .card{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(18px);border-radius:24px;padding:24px;margin-bottom:16px;box-shadow:0 20px 50px rgba(0,0,0,.4)}
+  .card{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-radius:24px;padding:22px;margin-bottom:16px;box-shadow:0 20px 50px rgba(0,0,0,.4)}
   h1{margin:0 0 4px;font-size:24px;letter-spacing:-.02em}
-  .sub{margin:0 0 18px;font-size:13px;color:rgba(255,255,255,.65)}
-  .drop{border:2px dashed rgba(10,132,255,.55);border-radius:18px;padding:28px 16px;text-align:center;background:rgba(10,132,255,.08);cursor:pointer;transition:.2s}
-  .drop:hover,.drop.over{background:rgba(10,132,255,.2);border-color:#0A84FF}
-  .btn{display:inline-block;margin-top:10px;background:#0A84FF;color:#fff;border:0;border-radius:999px;padding:10px 22px;font-weight:600;font-size:14px;cursor:pointer}
-  .pin{width:100%;margin-bottom:14px;padding:11px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.28);color:#fff;font-size:16px;letter-spacing:.2em;text-align:center}
+  .sub{margin:0 0 16px;font-size:13px;color:rgba(255,255,255,.68);line-height:1.4}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .btn{border:0;border-radius:16px;padding:15px 12px;font-weight:600;font-size:14px;cursor:pointer;text-align:center;color:#fff;background:#0A84FF}
+  .btn.alt{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22)}
+  .drop{margin-top:12px;border:1.5px dashed rgba(255,255,255,.28);border-radius:16px;padding:14px;text-align:center;font-size:12px;color:rgba(255,255,255,.62)}
+  .drop.over{border-color:#0A84FF;background:rgba(10,132,255,.16);color:#fff}
+  .pin{width:100%;margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.3);color:#fff;font-size:18px;letter-spacing:.25em;text-align:center}
   .item{background:rgba(255,255,255,.06);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:13px}
   .row{display:flex;justify-content:space-between;gap:8px;align-items:center}
   .bar{height:5px;background:rgba(255,255,255,.14);border-radius:99px;overflow:hidden;margin-top:7px}
@@ -611,20 +729,23 @@ class AirDropServer(
   a.dl{color:#60A5FA;text-decoration:none;font-weight:600;font-size:12px;white-space:nowrap}
   .err{color:#FCA5A5;font-size:12px;margin-top:6px}
   .ok{color:#86EFAC;font-size:12px;margin-top:6px}
+  .tip{margin-top:12px;font-size:11.5px;color:rgba(255,255,255,.55);line-height:1.45}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>AirDrop</h1>
-    <p class="sub">Send photos, videos, APKs, or files directly to <strong>$dev</strong></p>
+    <h1>Send to TV</h1>
+    <p class="sub">Wi-Fi file drop to <strong>$dev</strong>. Works on iPhone Safari, Android, Mac, and PC.</p>
     <input id="pin" class="pin" inputmode="numeric" maxlength="6" placeholder="4-digit PIN" style="display:none"/>
-    <div id="drop" class="drop">
-      <div style="font-size:15px;font-weight:600">Tap to choose files</div>
-      <div style="font-size:12px;opacity:.65;margin-top:4px">or drag &amp; drop here</div>
-      <button type="button" class="btn" id="pickBtn">Select Files</button>
-      <input id="picker" type="file" multiple style="display:none"/>
+    <div class="actions">
+      <button type="button" class="btn" id="photoBtn">Photos &amp; Videos</button>
+      <button type="button" class="btn alt" id="fileBtn">Browse Files</button>
     </div>
+    <input id="photoPicker" type="file" accept="image/*,video/*" multiple style="display:none"/>
+    <input id="filePicker" type="file" multiple style="display:none"/>
+    <div id="drop" class="drop">On a computer, drag &amp; drop files here</div>
+    <div class="tip">Tip on iPhone: tap <strong>Share → Add to Home Screen</strong> in Safari to send files to your TV anytime.</div>
     <div id="queue"></div>
   </div>
   <div class="card">
@@ -640,7 +761,8 @@ class AirDropServer(
   if (params.get('pin')) pinEl.value = params.get('pin');
   if (needPin && !pinEl.value) pinEl.style.display = 'block';
 
-  var picker = document.getElementById('picker');
+  var photoPicker = document.getElementById('photoPicker');
+  var filePicker = document.getElementById('filePicker');
   var drop = document.getElementById('drop');
   var queue = document.getElementById('queue');
   var tvFiles = document.getElementById('tvFiles');
@@ -663,12 +785,14 @@ class AirDropServer(
   function uploadFile(file){
     var el = document.createElement('div');
     el.className='item';
-    el.innerHTML='<div class="row"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(file.name)+'</span><span class="pct">0%</span></div><div class="bar"><div class="fill"></div></div><div class="st"></div>';
+    el.innerHTML='<div class="row"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(file.name||'file')+'</span><span class="pct">0%</span></div><div class="bar"><div class="fill"></div></div><div class="st"></div>';
     queue.prepend(el);
     var fill = el.querySelector('.fill'), pct = el.querySelector('.pct'), st = el.querySelector('.st');
     var xhr = new XMLHttpRequest();
-    var q = '?name='+encodeURIComponent(file.name)+(pinEl.value?'&pin='+encodeURIComponent(pinEl.value.trim()):'');
+    var fname = file.name || ('photo_' + Date.now() + '.jpg');
+    var q = '?name='+encodeURIComponent(fname)+(pinEl.value?'&pin='+encodeURIComponent(pinEl.value.trim()):'');
     xhr.open('POST', '/upload'+q, true);
+    if (file.size > 0) xhr.setRequestHeader('X-File-Size', String(file.size));
     xhr.upload.onprogress = function(e){
       if(e.lengthComputable){var p=Math.round(e.loaded/e.total*100);fill.style.width=p+'%';pct.textContent=p+'%';}
     };
@@ -679,13 +803,14 @@ class AirDropServer(
         else{st.innerHTML='<div class="err">'+esc(d.error||'Upload failed')+'</div>';if(xhr.status===403)pinEl.style.display='block';}
       }catch(_){st.innerHTML='<div class="err">Upload failed</div>';}
     };
-    xhr.onerror = function(){st.innerHTML='<div class="err">Network error</div>';};
+    xhr.onerror = function(){st.innerHTML='<div class="err">Network error — confirm iPhone &amp; TV are on the same Wi-Fi</div>';};
     xhr.send(file);
   }
 
-  document.getElementById('pickBtn').onclick = function(){picker.click();};
-  drop.onclick = function(e){if(e.target.id!=='pickBtn')picker.click();};
-  picker.onchange = function(){Array.prototype.forEach.call(picker.files,uploadFile);picker.value='';};
+  document.getElementById('photoBtn').onclick = function(){photoPicker.click();};
+  document.getElementById('fileBtn').onclick = function(){filePicker.click();};
+  photoPicker.onchange = function(){Array.prototype.forEach.call(photoPicker.files,uploadFile);photoPicker.value='';};
+  filePicker.onchange = function(){Array.prototype.forEach.call(filePicker.files,uploadFile);filePicker.value='';};
   drop.ondragover = function(e){e.preventDefault();drop.classList.add('over');};
   drop.ondragleave = function(){drop.classList.remove('over');};
   drop.ondrop = function(e){e.preventDefault();drop.classList.remove('over');Array.prototype.forEach.call(e.dataTransfer.files,uploadFile);};
