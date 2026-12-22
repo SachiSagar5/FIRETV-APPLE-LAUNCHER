@@ -6,7 +6,19 @@ Liquid Glass dock, Control Center, pill Settings) — implemented fresh in
 native Kotlin for Fire TV. No Apple/APL artwork, logos or code are used;
 app tiles show your real installed app icons/banners.
 
-![Preview](docs/preview.png)
+## Screenshot
+
+![TV Launcher home screen — Top Shelf, Liquid Glass dock and app grid](docs/preview.png)
+
+## Demo video
+
+[![Watch the TV Launcher demo video](docs/preview.png)](docs/demo.mp4)
+
+[▶ Watch the demo video (53s, all UI screens)](docs/demo.mp4) — Home Top Shelf
+with hero video, Dock and grid, long-press menu, Control Center, Search,
+Settings, Profiles, Folders, App Switcher, Sources, Screen Saver and the
+full-screen player. Rendered demo of the design, not a recording from a
+real Fire TV.
 
 ## What's new in v2.1 — UI polish
 
