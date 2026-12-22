@@ -38,6 +38,7 @@ export type IconName =
   | 'download'
   | 'mirror'
   | 'remote'
+  | 'airdrop'
   | 'clock';
 
 export interface TvApp {
@@ -123,7 +124,8 @@ export type ActiveOverlay =
   | { type: 'sleep' }
   | { type: 'app-info'; app: TvApp }
   | { type: 'app-launch'; app: TvApp }
-  | { type: 'file-manager' };
+  | { type: 'file-manager'; initialPath?: string }
+  | { type: 'airdrop' };
 
 export interface ContextMenuState {
   title: string;

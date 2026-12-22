@@ -199,12 +199,16 @@ function formatShortDate(ts: number): string {
 }
 
 interface FileManagerOverlayProps {
+  initialPath?: string;
+  onOpenAirDrop?: () => void;
   onPlayFeatured: (item: FeaturedItem) => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
 }
 
 export const FileManagerOverlay: React.FC<FileManagerOverlayProps> = ({
+  initialPath,
+  onOpenAirDrop,
   onPlayFeatured,
   onNotify,
   onClose,
@@ -217,7 +221,7 @@ export const FileManagerOverlay: React.FC<FileManagerOverlayProps> = ({
     nativeAvailable ? hasNativeStoragePermission() : true
   );
   const [roots, setRoots] = useState<NativeStorageRoot[]>([]);
-  const [nativePath, setNativePath] = useState<string>('');
+  const [nativePath, setNativePath] = useState<string>(initialPath || '');
   const [nativeEntries, setNativeEntries] = useState<FmEntry[]>([]);
   const [nativeError, setNativeError] = useState<string | null>(null);
 
@@ -947,6 +951,17 @@ export const FileManagerOverlay: React.FC<FileManagerOverlayProps> = ({
               <Icon name="plus" size={15} />
               <span>New Folder</span>
             </button>
+
+            {onOpenAirDrop && (
+              <button
+                type="button"
+                onClick={onOpenAirDrop}
+                className="glass-pill glass-pill-interactive flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Icon name="airdrop" size={15} />
+                <span>AirDrop</span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -67,6 +67,7 @@ class MainActivity : Activity() {
     private var errorOverlay: LinearLayout? = null
     private var errorText: TextView? = null
     private var triedBaseUrlFallback = false
+    private var airDropServer: AirDropServer? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -135,7 +136,11 @@ class MainActivity : Activity() {
                     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 }
 
-                addJavascriptInterface(FireTvBridge(this@MainActivity) { json ->
+                val server = airDropServer ?: AirDropServer(applicationContext) { event ->
+                    dispatchAirDropEvent(event.toString())
+                }.also { airDropServer = it }
+
+                addJavascriptInterface(FireTvBridge(this@MainActivity, server) { json ->
                     dispatchAppsToWebView(json)
                 }, "FireTVBridge")
 
@@ -327,6 +332,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dispatchAirDropEvent(json: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val wv = webView ?: return@runOnUiThread
+            val quoted = JSONObject.quote(json)
+            wv.evaluateJavascript(
+                "try{if(window.__onFireTvAirDropEvent){window.__onFireTvAirDropEvent($quoted);}}catch(e){console.error(e);}",
+                null
+            )
+        }
+    }
+
     private fun getWebViewVersionString(): String {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -452,6 +469,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        airDropServer?.stop()
+        airDropServer = null
         webView?.let { wv ->
             rootContainer.removeView(wv)
             try {
@@ -610,6 +629,7 @@ class MainActivity : Activity() {
 
 class FireTvBridge(
     private val activity: Activity,
+    private val airDropServer: AirDropServer,
     private val onAppsLoaded: (String) -> Unit
 ) {
     private val context: Context = activity.applicationContext
@@ -1331,6 +1351,54 @@ class FireTvBridge(
         } catch (t: Throwable) {
             Log.e("FireTVLauncher", "openStorageFile failed", t)
             false
+        }
+    }
+
+    // ── Native Wi-Fi AirDrop Bridge ──
+
+    @JavascriptInterface
+    fun getAirDropStatus(): String {
+        return try {
+            airDropServer.getStatusJson().toString()
+        } catch (_: Throwable) {
+            "{\"type\":\"status\",\"running\":false,\"files\":[]}"
+        }
+    }
+
+    @JavascriptInterface
+    fun startAirDropServer(requirePin: Boolean): String {
+        return try {
+            airDropServer.start(requirePin).toString()
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Could not start AirDrop receiver")
+        }
+    }
+
+    @JavascriptInterface
+    fun stopAirDropServer(): Boolean {
+        return try {
+            airDropServer.stop()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun setAirDropPinRequired(requirePin: Boolean): String {
+        return try {
+            airDropServer.setPinRequired(requirePin).toString()
+        } catch (_: Throwable) {
+            getAirDropStatus()
+        }
+    }
+
+    @JavascriptInterface
+    fun regenerateAirDropPin(): String {
+        return try {
+            airDropServer.regeneratePin().toString()
+        } catch (_: Throwable) {
+            getAirDropStatus()
         }
     }
 

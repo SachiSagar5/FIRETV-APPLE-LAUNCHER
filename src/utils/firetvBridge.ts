@@ -51,6 +51,35 @@ export interface NativeTextResult {
   error?: string;
 }
 
+export interface AirDropFile {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  mime: string;
+  receivedAt: number;
+  senderIp?: string;
+}
+
+export interface AirDropStatus {
+  type: 'status';
+  running: boolean;
+  ip: string;
+  port: number;
+  baseUrl: string;
+  url: string;
+  pin: string;
+  requirePin: boolean;
+  saveDir: string;
+  deviceName: string;
+  files: AirDropFile[];
+}
+
+export type AirDropEvent =
+  | AirDropStatus
+  | { type: 'progress'; name: string; receivedBytes: number; totalBytes: number; senderIp: string }
+  | ({ type: 'received' } & AirDropFile)
+  | { type: 'error'; message: string };
+
 export interface FireTvBridgeApi {
   isFireTvNative: () => boolean;
   getInstalledApps: () => string; // JSON array of NativeFireTvApp
@@ -78,6 +107,12 @@ export interface FireTvBridgeApi {
   copyOrMoveStorageEntry?: (srcPath: string, destDirPath: string, move: boolean) => string;
   getStoragePreviewUrl?: (filePath: string) => string;
   openStorageFile?: (filePath: string) => boolean;
+  // Native Wi-Fi AirDrop
+  getAirDropStatus?: () => string;
+  startAirDropServer?: (requirePin: boolean) => string;
+  stopAirDropServer?: () => boolean;
+  setAirDropPinRequired?: (requirePin: boolean) => string;
+  regenerateAirDropPin?: () => string;
 }
 
 declare global {
@@ -85,6 +120,7 @@ declare global {
     FireTVBridge?: FireTvBridgeApi;
     __onFireTvAppsLoaded?: (json: string) => void;
     __onFireTvStoragePermissionChanged?: () => void;
+    __onFireTvAirDropEvent?: (json: string) => void;
   }
 }
 
@@ -373,4 +409,83 @@ export function openNativeStorageFile(filePath: string): boolean {
   } catch {
     return false;
   }
+}
+
+// ── Native Wi-Fi AirDrop helpers ──
+
+export function hasNativeAirDrop(): boolean {
+  return isNativeFireTv() && typeof window.FireTVBridge?.startAirDropServer === 'function';
+}
+
+function parseAirDropStatus(raw: string | undefined | null): AirDropStatus | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as AirDropStatus;
+    return parsed && typeof parsed.running === 'boolean' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getNativeAirDropStatus(): AirDropStatus | null {
+  if (!hasNativeAirDrop()) return null;
+  try {
+    return parseAirDropStatus(window.FireTVBridge?.getAirDropStatus?.());
+  } catch {
+    return null;
+  }
+}
+
+export function startNativeAirDrop(requirePin: boolean): AirDropStatus | null {
+  if (!hasNativeAirDrop()) return null;
+  try {
+    return parseAirDropStatus(window.FireTVBridge?.startAirDropServer?.(requirePin));
+  } catch {
+    return null;
+  }
+}
+
+export function stopNativeAirDrop(): boolean {
+  if (!hasNativeAirDrop()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.stopAirDropServer?.());
+  } catch {
+    return false;
+  }
+}
+
+export function setNativeAirDropPinRequired(requirePin: boolean): AirDropStatus | null {
+  if (!hasNativeAirDrop()) return null;
+  try {
+    return parseAirDropStatus(window.FireTVBridge?.setAirDropPinRequired?.(requirePin));
+  } catch {
+    return null;
+  }
+}
+
+export function regenerateNativeAirDropPin(): AirDropStatus | null {
+  if (!hasNativeAirDrop()) return null;
+  try {
+    return parseAirDropStatus(window.FireTVBridge?.regenerateAirDropPin?.());
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAirDropEvents(cb: (event: AirDropEvent) => void): () => void {
+  if (!hasNativeAirDrop()) return () => {};
+  const handler = (json: string) => {
+    try {
+      const parsed = JSON.parse(json) as AirDropEvent;
+      if (parsed && parsed.type) cb(parsed);
+    } catch {
+      // ignore malformed event
+    }
+  };
+  window.__onFireTvAirDropEvent = handler;
+  return () => {
+    if (window.__onFireTvAirDropEvent === handler) {
+      delete window.__onFireTvAirDropEvent;
+    }
+  };
 }

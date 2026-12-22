@@ -341,6 +341,15 @@ export const Icon: React.FC<IconProps> = ({
           <polyline points="16,8 20,12 16,16" {...s} strokeWidth={2} />
         </>
       )}
+
+      {name === 'airdrop' && (
+        <>
+          <path d="M6.4 17.6a7.9 7.9 0 1 1 11.2 0" {...s} strokeWidth={1.9} />
+          <path d="M8.8 15.2a4.5 4.5 0 1 1 6.4 0" {...s} strokeWidth={1.9} />
+          <circle cx="12" cy="12" r="1.45" fill={color} />
+          <path d="M12 13.5v4.8" {...s} strokeWidth={1.9} />
+        </>
+      )}
     </svg>
   );
 };

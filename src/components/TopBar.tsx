@@ -6,20 +6,24 @@ interface TopBarProps {
   clockText: string;
   profile: Profile;
   accentColor: string;
+  airDropRunning?: boolean;
   onSearch: () => void;
+  onAirDrop: () => void;
   onControlCenter: () => void;
   onSwitchProfile: () => void;
 }
 
 /**
  * Top bar aligned to --edge-outer matching APL-Launcher:
- * circular glass Search button top-left, tabular clock + profile avatar pill top-right.
+ * circular glass Search + AirDrop buttons top-left, tabular clock + profile avatar pill top-right.
  */
 export const TopBar: React.FC<TopBarProps> = ({
   clockText,
   profile,
   accentColor,
+  airDropRunning = false,
   onSearch,
+  onAirDrop,
   onControlCenter,
   onSwitchProfile,
 }) => {
@@ -27,25 +31,57 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="launcher-edge-outer pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between pt-6">
-      <button
-        type="button"
-        id="nav-search"
-        aria-label="Search apps"
-        onClick={onSearch}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowRight') {
-            e.preventDefault();
-            document.getElementById('nav-clock-pill')?.focus();
-          } else if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            document.getElementById('hero-play-btn')?.focus() ??
-              document.getElementById('dock-tile-0')?.focus();
-          }
-        }}
-        className="pointer-events-auto glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full transition-all duration-200 cursor-pointer shrink-0"
-      >
-        <Icon name="search" size={19} />
-      </button>
+      <div className="pointer-events-auto flex items-center gap-2.5">
+        <button
+          type="button"
+          id="nav-search"
+          aria-label="Search apps"
+          onClick={onSearch}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              document.getElementById('nav-airdrop')?.focus();
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              document.getElementById('hero-play-btn')?.focus() ??
+                document.getElementById('dock-tile-0')?.focus();
+            }
+          }}
+          className="glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full transition-all duration-200 cursor-pointer shrink-0"
+        >
+          <Icon name="search" size={19} />
+        </button>
+
+        <button
+          type="button"
+          id="nav-airdrop"
+          aria-label={airDropRunning ? 'AirDrop (Receiving)' : 'Open AirDrop'}
+          title="AirDrop"
+          onClick={onAirDrop}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              document.getElementById('nav-search')?.focus();
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              document.getElementById('nav-clock-pill')?.focus();
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              document.getElementById('hero-play-btn')?.focus() ??
+                document.getElementById('dock-tile-0')?.focus();
+            }
+          }}
+          className="relative glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full transition-all duration-200 cursor-pointer shrink-0"
+        >
+          <Icon name="airdrop" size={19} />
+          {airDropRunning && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[#05060A]"
+            />
+          )}
+        </button>
+      </div>
 
       <button
         type="button"
@@ -59,7 +95,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            document.getElementById('nav-search')?.focus();
+            document.getElementById('nav-airdrop')?.focus();
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             document.getElementById('hero-play-btn')?.focus() ??

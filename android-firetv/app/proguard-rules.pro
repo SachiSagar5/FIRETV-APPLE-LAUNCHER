@@ -6,6 +6,7 @@
 
 # Keep Android entry components & FileProvider
 -keep class com.sachi.tvlauncher.MainActivity { *; }
+-keep class com.sachi.tvlauncher.AirDropServer { *; }
 -keep class com.sachi.tvlauncher.HomeRedirectService { *; }
 -keep class com.sachi.tvlauncher.BootReceiver { *; }
 -keep class androidx.core.content.FileProvider { *; }

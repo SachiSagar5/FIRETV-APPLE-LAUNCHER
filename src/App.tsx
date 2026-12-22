@@ -28,9 +28,18 @@ import { playFocusSound, playSelectSound } from './utils/sound';
 import { fetchTmdbTrending } from './utils/tmdb';
 import { getInputPort } from './data/inputs';
 import {
+  AirDropFile,
+  AirDropStatus,
+  getNativeAirDropStatus,
+  hasNativeAirDrop,
   isNativeFireTv,
   launchNativeApp,
+  regenerateNativeAirDropPin,
+  setNativeAirDropPinRequired,
   setNativeRedirectEnabled,
+  startNativeAirDrop,
+  stopNativeAirDrop,
+  subscribeAirDropEvents,
   subscribeNativeInstalledApps,
   switchNativeTvInput,
   switchToNativeFireTvLauncher,
@@ -44,6 +53,7 @@ import { SettingsScreen } from './components/SettingsScreen';
 import { PlayerOverlay } from './components/PlayerOverlay';
 import { ScreensaverOverlay } from './components/ScreensaverOverlay';
 import { FileManagerOverlay } from './components/FileManagerOverlay';
+import { AirDropOverlay } from './components/AirDropOverlay';
 import {
   AppInfoModal,
   AppLaunchOverlay,
@@ -106,6 +116,25 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const [catalogApps, setCatalogApps] = useState<TvApp[]>(DEFAULT_APPS);
+  const [airDropStatus, setAirDropStatus] = useState<AirDropStatus>(() => ({
+    type: 'status',
+    running: false,
+    ip: '192.168.1.42',
+    port: 8787,
+    baseUrl: 'http://192.168.1.42:8787',
+    url: 'http://192.168.1.42:8787/?pin=4821',
+    pin: '4821',
+    requirePin: true,
+    saveDir: '/storage/emulated/0/Download/AirDrop',
+    deviceName: 'Fire TV',
+    files: [],
+  }));
+  const [airDropProgress, setAirDropProgress] = useState<{
+    name: string;
+    receivedBytes: number;
+    totalBytes: number;
+    senderIp: string;
+  } | null>(null);
 
   // Load real installed Fire TV apps asynchronously after first paint
   useEffect(() => {
@@ -140,6 +169,112 @@ export function App() {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
+
+  // Sync native AirDrop receiver state & listen for incoming files even when overlay is closed
+  useEffect(() => {
+    if (!hasNativeAirDrop()) return;
+    const initial = getNativeAirDropStatus();
+    if (initial) setAirDropStatus(initial);
+    return subscribeAirDropEvents((ev) => {
+      if (ev.type === 'status') {
+        setAirDropStatus(ev);
+      } else if (ev.type === 'progress') {
+        setAirDropProgress({
+          name: ev.name,
+          receivedBytes: ev.receivedBytes,
+          totalBytes: ev.totalBytes,
+          senderIp: ev.senderIp,
+        });
+      } else if (ev.type === 'received') {
+        setAirDropProgress(null);
+        setAirDropStatus((prev) => ({
+          ...prev,
+          files: [
+            {
+              name: ev.name,
+              path: ev.path,
+              sizeBytes: ev.sizeBytes,
+              mime: ev.mime,
+              receivedAt: ev.receivedAt,
+              senderIp: ev.senderIp,
+            },
+            ...prev.files.filter((f) => f.path !== ev.path),
+          ],
+        }));
+        showToast(`AirDrop received: ${ev.name}`);
+      } else if (ev.type === 'error') {
+        setAirDropProgress(null);
+        showToast(ev.message);
+      }
+    });
+  }, [showToast]);
+
+  const handleStartAirDrop = useCallback(
+    (requirePin: boolean) => {
+      if (hasNativeAirDrop()) {
+        const next = startNativeAirDrop(requirePin);
+        if (next) setAirDropStatus(next);
+        if (next?.running) showToast(`AirDrop active at ${next.baseUrl}`);
+      } else {
+        const pin = String(Math.floor(1000 + Math.random() * 9000));
+        const baseUrl = 'http://192.168.1.42:8787';
+        setAirDropStatus((prev) => ({
+          ...prev,
+          running: true,
+          pin,
+          requirePin,
+          baseUrl,
+          url: requirePin ? `${baseUrl}/?pin=${pin}` : `${baseUrl}/`,
+        }));
+        showToast('AirDrop preview started (real Wi-Fi server runs in Fire TV APK)');
+      }
+    },
+    [showToast]
+  );
+
+  const handleStopAirDrop = useCallback(() => {
+    if (hasNativeAirDrop()) {
+      stopNativeAirDrop();
+    }
+    setAirDropProgress(null);
+    setAirDropStatus((prev) => ({ ...prev, running: false }));
+    showToast('AirDrop stopped');
+  }, [showToast]);
+
+  const handleToggleAirDropPin = useCallback((requirePin: boolean) => {
+    if (hasNativeAirDrop()) {
+      const next = setNativeAirDropPinRequired(requirePin);
+      if (next) setAirDropStatus(next);
+    } else {
+      setAirDropStatus((prev) => ({
+        ...prev,
+        requirePin,
+        url: requirePin ? `${prev.baseUrl}/?pin=${prev.pin}` : `${prev.baseUrl}/`,
+      }));
+    }
+  }, []);
+
+  const handleRegenerateAirDropPin = useCallback(() => {
+    if (hasNativeAirDrop()) {
+      const next = regenerateNativeAirDropPin();
+      if (next) setAirDropStatus(next);
+    } else {
+      const pin = String(Math.floor(1000 + Math.random() * 9000));
+      setAirDropStatus((prev) => ({
+        ...prev,
+        pin,
+        url: prev.requirePin ? `${prev.baseUrl}/?pin=${pin}` : `${prev.baseUrl}/`,
+      }));
+    }
+  }, []);
+
+  const handlePreviewAirDropFiles = useCallback(
+    (files: AirDropFile[]) => {
+      setAirDropStatus((prev) => ({ ...prev, files: [...files, ...prev.files].slice(0, 60) }));
+      showToast(`AirDrop received ${files.length} ${files.length === 1 ? 'file' : 'files'}`);
+    },
+    [showToast]
+  );
 
   const updatePrefs = useCallback((patch: Partial<LauncherPrefs>) => {
     setPrefs((prev) => {
@@ -915,9 +1050,14 @@ export function App() {
         clockText={clockText}
         profile={activeProfile}
         accentColor={accentColor}
+        airDropRunning={airDropStatus.running}
         onSearch={() => {
           playSelectSound(prefs.focusSounds);
           setOverlay({ type: 'search' });
+        }}
+        onAirDrop={() => {
+          playSelectSound(prefs.focusSounds);
+          setOverlay({ type: 'airdrop' });
         }}
         onControlCenter={() => {
           playSelectSound(prefs.focusSounds);
@@ -1116,6 +1256,7 @@ export function App() {
           prefs={prefs}
           networkStatus={networkStatus}
           sleepLabel={sleepLabel}
+          airDropRunning={airDropStatus.running}
           onClose={() => setOverlay(null)}
           onSleepNow={() => setOverlay({ type: 'sleep' })}
           onToggleDnd={() => {
@@ -1128,6 +1269,7 @@ export function App() {
           onOpenSources={() => setOverlay({ type: 'sources' })}
           onOpenSwitcher={() => setOverlay({ type: 'switcher' })}
           onOpenScreensaver={() => setOverlay({ type: 'screensaver' })}
+          onOpenAirDrop={() => setOverlay({ type: 'airdrop' })}
           onOpenSettings={() => setOverlay({ type: 'settings', category: null })}
           onOpenSettingsCategory={(category: SettingsCategory) =>
             setOverlay({ type: 'settings', category })
@@ -1268,7 +1410,24 @@ export function App() {
 
       {overlay?.type === 'file-manager' && (
         <FileManagerOverlay
+          initialPath={overlay.initialPath}
+          onOpenAirDrop={() => setOverlay({ type: 'airdrop' })}
           onPlayFeatured={(item) => setOverlay({ type: 'player', item })}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'airdrop' && (
+        <AirDropOverlay
+          status={airDropStatus}
+          progress={airDropProgress}
+          onStart={handleStartAirDrop}
+          onStop={handleStopAirDrop}
+          onTogglePin={handleToggleAirDropPin}
+          onRegeneratePin={handleRegenerateAirDropPin}
+          onOpenFolder={(path) => setOverlay({ type: 'file-manager', initialPath: path })}
+          onPreviewDropFiles={handlePreviewAirDropFiles}
           onNotify={showToast}
           onClose={() => setOverlay(null)}
         />

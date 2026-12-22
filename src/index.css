@@ -538,6 +538,22 @@ input[type="range"].tv-slider::-moz-range-thumb {
   will-change: transform, opacity;
 }
 
+/* Lightweight AirDrop radar ring animation (transform + opacity only) */
+@keyframes airdrop-radar-pulse {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.animate-airdrop-pulse {
+  animation: airdrop-radar-pulse 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-ken-burns,
   .animate-panel-in,
@@ -549,6 +565,7 @@ input[type="range"].tv-slider::-moz-range-thumb {
   .animate-apple-badge,
   .animate-apple-card-in,
   .animate-card-dismiss,
+  .animate-airdrop-pulse,
   .animate-overlay-in {
     animation: none !important;
   }

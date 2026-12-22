@@ -9,6 +9,7 @@ interface ControlCenterProps {
   prefs: LauncherPrefs;
   networkStatus: string;
   sleepLabel: string;
+  airDropRunning?: boolean;
   onClose: () => void;
   onSleepNow: () => void;
   onToggleDnd: () => void;
@@ -18,6 +19,7 @@ interface ControlCenterProps {
   onOpenSources: () => void;
   onOpenSwitcher: () => void;
   onOpenScreensaver: () => void;
+  onOpenAirDrop: () => void;
   onOpenSettings: () => void;
   onOpenSettingsCategory: (
     category: 'Connection' | 'Gaming' | 'Remote and Devices' | 'Inputs & Ports'
@@ -60,6 +62,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   prefs,
   networkStatus,
   sleepLabel,
+  airDropRunning = false,
   onClose,
   onSleepNow,
   onToggleDnd,
@@ -69,6 +72,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onOpenSources,
   onOpenSwitcher,
   onOpenScreensaver,
+  onOpenAirDrop,
   onOpenSettings,
   onOpenSettingsCategory,
   onOpenSearch,
@@ -141,6 +145,13 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
           label="Network"
           sub={networkStatus}
           onClick={() => onOpenSettingsCategory('Connection')}
+        />
+        <CcPill
+          icon="airdrop"
+          label="AirDrop"
+          sub={airDropRunning ? 'Receiving · Ready' : 'Off'}
+          active={airDropRunning}
+          onClick={onOpenAirDrop}
         />
         <CcPill
           icon="moon"
