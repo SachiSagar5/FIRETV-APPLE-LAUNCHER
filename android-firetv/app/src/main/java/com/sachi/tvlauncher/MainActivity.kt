@@ -46,14 +46,15 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "FireTVLauncher"
         private const val APP_ORIGIN = "appassets.androidplatform.net"
-        private const val LAUNCHER_URL = "https://$APP_ORIGIN/assets/web/index.html"
+        private const val LAUNCHER_BASE_URL = "file:///android_asset/web/"
+        private const val LAUNCHER_URL = "${LAUNCHER_BASE_URL}index.html"
     }
 
     private lateinit var rootContainer: FrameLayout
     private var webView: WebView? = null
     private var errorOverlay: LinearLayout? = null
     private var errorText: TextView? = null
-    private val jsErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private var triedBaseUrlFallback = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,7 +85,7 @@ class MainActivity : Activity() {
                 }
             }
             errorOverlay?.visibility = View.GONE
-            jsErrorCount.set(0)
+            triedBaseUrlFallback = false
 
             WebView.setWebContentsDebuggingEnabled(true)
 
@@ -107,6 +108,8 @@ class MainActivity : Activity() {
                     loadWithOverviewMode = true
                     textZoom = 100
                     allowFileAccess = true
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = true
                     allowContentAccess = true
                     cacheMode = WebSettings.LOAD_DEFAULT
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -158,8 +161,10 @@ class MainActivity : Activity() {
                         view: WebView,
                         request: WebResourceRequest
                     ): Boolean {
-                        val host = request.url?.host ?: return false
-                        return host != APP_ORIGIN
+                        val uri = request.url ?: return false
+                        if (uri.scheme.equals("file", ignoreCase = true)) return false
+                        val host = uri.host ?: return false
+                        return !host.equals(APP_ORIGIN, ignoreCase = true)
                     }
 
                     override fun onReceivedError(
@@ -168,6 +173,9 @@ class MainActivity : Activity() {
                         error: WebResourceError
                     ) {
                         if (request.isForMainFrame) {
+                            if (!triedBaseUrlFallback && tryLoadHtmlFromAssets(view)) {
+                                return
+                            }
                             val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                 "${error.errorCode}: ${error.description}"
                             } else {
@@ -215,6 +223,19 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize WebView", t)
             showErrorOverlay("Could not start WebView:\n${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun tryLoadHtmlFromAssets(view: WebView): Boolean {
+        triedBaseUrlFallback = true
+        return try {
+            val html = assets.open("web/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            Log.w(TAG, "Falling back to loadDataWithBaseURL from APK assets")
+            view.loadDataWithBaseURL(LAUNCHER_BASE_URL, html, "text/html", "UTF-8", null)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to read web/index.html fallback", t)
+            false
         }
     }
 
