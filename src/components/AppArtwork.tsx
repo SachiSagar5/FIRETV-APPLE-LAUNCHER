@@ -51,6 +51,16 @@ export const AppArtwork: React.FC<AppArtworkProps> = ({ app, special }) => {
 
   if (!app) return null;
 
+  if (app.iconDataUrl) {
+    return (
+      <img
+        src={app.iconDataUrl}
+        alt={app.label}
+        className="block h-full w-full object-cover"
+      />
+    );
+  }
+
   switch (app.id) {
     case 'prime-video':
       return (

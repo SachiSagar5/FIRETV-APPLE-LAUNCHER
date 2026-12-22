@@ -26,6 +26,12 @@ import {
 } from './utils/storage';
 import { playFocusSound, playSelectSound } from './utils/sound';
 import { fetchTmdbTrending } from './utils/tmdb';
+import {
+  getNativeInstalledApps,
+  isNativeFireTv,
+  launchNativeApp,
+  setNativeRedirectEnabled,
+} from './utils/firetvBridge';
 import { TopBar } from './components/TopBar';
 import { TopShelfContent } from './components/TopShelf';
 import { AppTile } from './components/AppTile';
@@ -94,6 +100,26 @@ export function App() {
   const lastHomeRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
 
+  const catalogApps = useMemo<TvApp[]>(() => {
+    const builtInFiles = DEFAULT_APPS.find((a) => a.id === 'files') ?? DEFAULT_APPS[0];
+    if (!isNativeFireTv()) return DEFAULT_APPS;
+    const native = getNativeInstalledApps();
+    if (native.length === 0) return DEFAULT_APPS;
+    const mapped: TvApp[] = native.map((n) => ({
+      id: n.packageName,
+      label: n.label,
+      packageName: n.packageName,
+      category: n.category,
+      version: n.version,
+      colors: gradientFor(n.packageName),
+      monogram: n.label.slice(0, 2).toUpperCase(),
+      tagline: n.packageName,
+      iconDataUrl: n.iconDataUrl,
+    }));
+    const hasFiles = mapped.some((a) => a.packageName === builtInFiles.packageName);
+    return hasFiles ? mapped : [builtInFiles, ...mapped];
+  }, []);
+
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === prefs.activeProfileId) ?? profiles[0],
     [profiles, prefs.activeProfileId]
@@ -133,6 +159,11 @@ export function App() {
     }
     html.classList.toggle('no-animations', !prefs.animations);
   }, [prefs.theme, prefs.animations]);
+
+  // Keep native Fire TV Accessibility Service preference in sync when running inside APK
+  useEffect(() => {
+    setNativeRedirectEnabled(prefs.redirectEnabled);
+  }, [prefs.redirectEnabled]);
 
   // Optional TMDB trending fetch if user sets their own key
   useEffect(() => {
@@ -371,8 +402,8 @@ export function App() {
 
   // Visible apps, dock, and grid resolution matching MainActivity.kt
   const visibleApps = useMemo(
-    () => DEFAULT_APPS.filter((a) => !hiddenPkgs.includes(a.packageName)),
-    [hiddenPkgs]
+    () => catalogApps.filter((a) => !hiddenPkgs.includes(a.packageName)),
+    [catalogApps, hiddenPkgs]
   );
 
   const dockApps = useMemo(() => {
@@ -417,6 +448,9 @@ export function App() {
       });
       if (app.id === 'files') {
         setOverlay({ type: 'file-manager' });
+        return;
+      }
+      if (isNativeFireTv() && launchNativeApp(app.packageName)) {
         return;
       }
       setOverlay({ type: 'app-launch', app });
@@ -610,9 +644,9 @@ export function App() {
   const recentApps = useMemo(
     () =>
       recents
-        .map((pkg) => DEFAULT_APPS.find((a) => a.packageName === pkg))
+        .map((pkg) => catalogApps.find((a) => a.packageName === pkg))
         .filter((a): a is TvApp => Boolean(a)),
-    [recents]
+    [recents, catalogApps]
   );
 
   return (

@@ -1,0 +1,86 @@
+name: Build Fire TV APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies & build web launcher
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Bundle built web assets into Android Fire TV wrapper
+        run: |
+          rm -rf android-firetv/app/src/main/assets/web
+          mkdir -p android-firetv/app/src/main/assets/web
+          cp -r dist/* android-firetv/app/src/main/assets/web/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept SDK licenses & install Platform 34
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Fire TV APK (sideload-ready debug APK)
+        working-directory: android-firetv
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp android-firetv/app/build/outputs/apk/debug/app-debug.apk FireTV-Apple-Launcher.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FireTV-Apple-Launcher-apk
+          path: FireTV-Apple-Launcher.apk
+
+      - name: Publish GitHub Release (tagged version)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: FireTV-Apple-Launcher.apk
+          generate_release_notes: true
+
+      - name: Publish rolling Latest Fire TV Release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: FireTV Apple Launcher (Latest APK)
+          body: |
+            Automatically built Fire TV sideloadable APK.
+            Install via Downloader or `adb install -r FireTV-Apple-Launcher.apk`, then enable **Accessibility → TV Launcher Home Redirect** to lock the physical Home button.
+          files: FireTV-Apple-Launcher.apk
+          make_latest: "true"

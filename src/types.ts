@@ -47,6 +47,7 @@ export interface TvApp {
   colors: [string, string, string];
   monogram: string;
   tagline: string;
+  iconDataUrl?: string;
 }
 
 export interface FeaturedItem {

@@ -40,10 +40,10 @@ npm run dev
 
 Runs on `http://0.0.0.0:3000`. Build for production with `npm run build`.
 
-## Packaging as an Android APK & GitHub Release
+## Fire TV APK & GitHub Release
 
-This repository is currently the **React + Vite web edition** (without an Android Gradle/SDK wrapper in the workspace). To produce a Fire TV `.apk` and attach it to a GitHub Release:
+This repository now includes a full native Android TV / Fire TV wrapper under **`android-firetv/`** (`HOME` + `LEANBACK_LAUNCHER` intents, `FireTVBridge` for real installed apps & icons, `HomeRedirectService` for physical Fire TV Home-button capture, and `BootReceiver`) plus an automated GitHub Actions workflow at **`.github/workflows/build-firetv-apk.yml`**.
 
 1. Sync this repository to GitHub using the AI Studio GitHub panel.
-2. Wrap the built `dist/` folder with **Capacitor** (or a native Android WebView shell with `HomeRedirectService` accessibility support for physical Fire TV Home-button capture) in a local or CI Android build environment.
-3. Build the release APK with `./gradlew assembleRelease` and upload it under **GitHub → Releases**.
+2. Push to `main` (or push a tag like `v2.2.0`) — GitHub Actions automatically builds `dist/`, bundles it into `android-firetv/`, compiles **`FireTV-Apple-Launcher.apk`**, uploads it as an artifact, and attaches it to a **GitHub Release** on version tags.
+3. Sideload `FireTV-Apple-Launcher.apk` onto your Fire TV (via Downloader or `adb install -r FireTV-Apple-Launcher.apk`), then enable **Accessibility → TV Launcher Home Redirect** to lock the physical Home button.

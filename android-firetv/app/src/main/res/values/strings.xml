@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Apple TV Launcher</string>
+    <string name="accessibility_service_label">TV Launcher Home Redirect</string>
+    <string name="accessibility_service_desc">Keeps the Fire TV physical Home button opening Apple TV Launcher instead of the default home screen.</string>
+</resources>

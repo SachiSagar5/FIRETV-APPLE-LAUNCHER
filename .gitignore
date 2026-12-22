@@ -8,3 +8,6 @@ captures/
 .cxx/
 *.apk
 *.aab
+android-firetv/.gradle/
+android-firetv/app/build/
+android-firetv/local.properties
