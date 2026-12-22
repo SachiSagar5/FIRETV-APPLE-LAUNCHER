@@ -324,6 +324,23 @@ export const Icon: React.FC<IconProps> = ({
           <circle cx="13.8" cy="16.4" r="0.9" fill={color} />
         </>
       )}
+
+      {name === 'hdmi' && (
+        <>
+          <path d="M3 8.5h18v4.2l-2.8 3.3H5.8L3 12.7V8.5Z" {...s} />
+          <line x1="7" y1="11.5" x2="17" y2="11.5" {...s} strokeWidth={1.6} />
+          <line x1="8.5" y1="16" x2="8.5" y2="19.5" {...s} strokeWidth={1.8} />
+          <line x1="15.5" y1="16" x2="15.5" y2="19.5" {...s} strokeWidth={1.8} />
+        </>
+      )}
+
+      {name === 'exit' && (
+        <>
+          <path d="M13 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H13" {...s} />
+          <line x1="10" y1="12" x2="20" y2="12" {...s} strokeWidth={2} />
+          <polyline points="16,8 20,12 16,16" {...s} strokeWidth={2} />
+        </>
+      )}
     </svg>
   );
 };

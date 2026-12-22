@@ -57,12 +57,40 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Backspace') {
+      const k = e.key;
+      if (k === 'Escape' || k === 'Backspace' || k === 'MediaStop' || k === 'GoBack') {
         e.preventDefault();
         onClose();
-      } else if (e.key === ' ' || e.key === 'Enter') {
+      } else if (
+        k === ' ' ||
+        k === 'Enter' ||
+        k === 'MediaPlayPause' ||
+        k === 'MediaPlay' ||
+        k === 'MediaPause'
+      ) {
         e.preventDefault();
         togglePlay();
+      } else if (k === 'ArrowLeft' || k === 'MediaRewind') {
+        e.preventDefault();
+        const v = videoRef.current;
+        if (v && Number.isFinite(v.currentTime)) {
+          v.currentTime = Math.max(0, v.currentTime - 10);
+          setProgress(v.currentTime);
+        }
+        revealHud();
+      } else if (k === 'ArrowRight' || k === 'MediaFastForward') {
+        e.preventDefault();
+        const v = videoRef.current;
+        if (v && Number.isFinite(v.currentTime)) {
+          const cap = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime + 10;
+          v.currentTime = Math.min(cap, v.currentTime + 10);
+          setProgress(v.currentTime);
+        }
+        revealHud();
+      } else if (k === 'AudioVolumeMute') {
+        e.preventDefault();
+        setMuted((m) => !m);
+        revealHud();
       }
     };
     window.addEventListener('keydown', onKey);

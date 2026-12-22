@@ -17,7 +17,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -37,11 +38,10 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("html", "js", "css", "jpg", "jpeg", "png", "webp", "svg", "woff2", "mp4")
+        noCompress += listOf("jpg", "jpeg", "png", "webp", "woff2", "mp4")
     }
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.core:core-ktx:1.13.1")
 }

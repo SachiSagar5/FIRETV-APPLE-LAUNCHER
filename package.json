@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",
-    "build:firetv": "vite build --mode firetv && rm -rf android-firetv/app/src/main/assets/web && mkdir -p android-firetv/app/src/main/assets/web && cp -r dist/* android-firetv/app/src/main/assets/web/",
+    "build:firetv": "vite build --mode firetv && rm -rf android-firetv/app/src/main/assets/web && mkdir -p android-firetv/app/src/main/assets/web && cp -r dist/* android-firetv/app/src/main/assets/web/ && rm -rf android-firetv/app/src/main/assets/web/assets/aistudio",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit"
   },

@@ -4,45 +4,57 @@ import { Icon } from './Icon';
 import { AppTile } from './AppTile';
 import { AppArtwork } from './AppArtwork';
 import { gradientCss } from '../data/palettes';
+import { TV_INPUT_PORTS } from '../data/inputs';
 
 /* ----------------------------------------------------------- Glass Context Menu */
 export const ContextMenuModal: React.FC<{
   menu: ContextMenuState;
   onClose: () => void;
-}> = ({ menu, onClose }) => (
-  <div
-    className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-sm animate-overlay-in"
-    onClick={onClose}
-  >
+}> = ({ menu, onClose }) => {
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    }, 40);
+    return () => window.clearTimeout(id);
+  }, []);
+  return (
     <div
-      role="menu"
-      aria-label={menu.title}
-      className="glass-pill-menu w-[340px] max-w-[90vw] rounded-[18px] p-3 text-white"
-      onClick={(e) => e.stopPropagation()}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-sm animate-overlay-in"
+      onClick={onClose}
     >
-      <div className="truncate px-3.5 pb-2.5 pt-1 font-display text-[17px] font-semibold">
-        {menu.title}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        {menu.items.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onClose();
-              item.onSelect();
-            }}
-            className="glass-pill glass-pill-interactive flex w-full items-center gap-3 rounded-full px-4 py-2.5 text-left text-[14px] font-medium text-white transition-all duration-150 cursor-pointer"
-          >
-            {item.icon && <Icon name={item.icon} size={18} />}
-            <span className="truncate">{item.label}</span>
-          </button>
-        ))}
+      <div
+        ref={menuRef}
+        role="menu"
+        data-remote-scope="true"
+        aria-label={menu.title}
+        className="glass-pill-menu w-[340px] max-w-[90vw] rounded-[18px] p-3"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="truncate px-3.5 pb-2.5 pt-1 font-display text-[17px] font-semibold">
+          {menu.title}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          {menu.items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                item.onSelect();
+              }}
+              className="glass-pill glass-pill-interactive flex w-full items-center gap-3 rounded-full px-4 py-2.5 text-left text-[14px] font-medium transition-all duration-150 cursor-pointer"
+            >
+              {item.icon && <Icon name={item.icon} size={18} />}
+              <span className="truncate">{item.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};
 
 /* ----------------------------------------------------------- Prompt Modal (replaces AlertDialog) */
 export const InputModal: React.FC<{
@@ -116,13 +128,27 @@ export const ProfilesOverlay: React.FC<{
   onAdd: () => void;
   onDelete: (profile: Profile) => void;
   onClose: () => void;
-}> = ({ profiles, activeId, onSelect, onAdd, onDelete, onClose }) => (
-  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/75 backdrop-blur-2xl px-8 animate-overlay-in">
+}> = ({ profiles, activeId, onSelect, onAdd, onDelete, onClose }) => {
+  const scopeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      scopeRef.current?.querySelector<HTMLButtonElement>('[data-profile-btn="true"]')?.focus();
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, []);
+  return (
+  <div
+    ref={scopeRef}
+    role="dialog"
+    aria-label="Profiles"
+    data-remote-scope="true"
+    className="overlay-backdrop fixed inset-0 z-50 flex flex-col items-center justify-center backdrop-blur-2xl px-8 animate-overlay-in"
+  >
     <button
       type="button"
       aria-label="Close profiles"
       onClick={onClose}
-      className="glass-pill glass-circle-interactive absolute right-8 top-6 flex h-10 w-10 items-center justify-center rounded-full text-white cursor-pointer"
+      className="glass-pill glass-circle-interactive absolute right-8 top-6 flex h-10 w-10 items-center justify-center rounded-full cursor-pointer"
     >
       <Icon name="close" size={18} />
     </button>
@@ -138,6 +164,7 @@ export const ProfilesOverlay: React.FC<{
           <div key={p.id} className="group flex flex-col items-center">
             <button
               type="button"
+              data-profile-btn="true"
               onClick={() => onSelect(p)}
               onContextMenu={(e) => {
                 if (profiles.length > 1) {
@@ -152,12 +179,12 @@ export const ProfilesOverlay: React.FC<{
             >
               {(p.name.trim()[0] || 'P').toUpperCase()}
             </button>
-            <span className="mt-3 text-[15px] font-medium text-white">{p.name}</span>
+            <span className="mt-3 text-[15px] font-medium">{p.name}</span>
             {profiles.length > 1 && (
               <button
                 type="button"
                 onClick={() => onDelete(p)}
-                className="mt-1 text-[12px] text-white/45 hover:text-white/85 cursor-pointer"
+                className="theme-muted-text mt-1 text-[12px] hover:opacity-100 cursor-pointer"
               >
                 Remove
               </button>
@@ -171,19 +198,20 @@ export const ProfilesOverlay: React.FC<{
           type="button"
           onClick={onAdd}
           aria-label="Add profile"
-          className="glass-pill glass-circle-interactive flex h-24 w-24 items-center justify-center rounded-full text-white transition-all duration-200 cursor-pointer"
+          className="glass-pill glass-circle-interactive flex h-24 w-24 items-center justify-center rounded-full transition-all duration-200 cursor-pointer"
         >
           <Icon name="plus" size={32} />
         </button>
-        <span className="mt-3 text-[15px] font-medium text-white/90">Add Profile</span>
+        <span className="mt-3 text-[15px] font-medium">Add Profile</span>
       </div>
     </div>
 
-    <p className="mt-10 max-w-md text-center text-[13px] text-white/55">
+    <p className="theme-muted-text mt-10 max-w-md text-center text-[13px]">
       Each profile keeps its own Dock and hidden apps. Right-click a profile or click Remove to delete it.
     </p>
   </div>
-);
+  );
+};
 
 /* ----------------------------------------------------------- App Switcher (Apple tvOS 3D Card Deck) */
 export const SwitcherOverlay: React.FC<{
@@ -467,48 +495,108 @@ export const SwitcherOverlay: React.FC<{
   );
 };
 
-/* ----------------------------------------------------------- Sources */
+/* ----------------------------------------------------------- Sources / TV Ports */
 export const SourcesOverlay: React.FC<{
+  selectedInput: string;
+  onSelectInput: (portId: string) => void;
+  onOpenAllPorts: () => void;
   onOpenDisplaySettings: () => void;
   onOpenSettings: () => void;
-  onNotify: (msg: string) => void;
   onClose: () => void;
-}> = ({ onOpenDisplaySettings, onOpenSettings, onNotify, onClose }) => (
-  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/75 backdrop-blur-2xl px-8 animate-overlay-in">
-    <button
-      type="button"
-      aria-label="Close sources"
-      onClick={onClose}
-      className="glass-pill glass-circle-interactive absolute right-8 top-6 flex h-10 w-10 items-center justify-center rounded-full text-white cursor-pointer"
+}> = ({
+  selectedInput,
+  onSelectInput,
+  onOpenAllPorts,
+  onOpenDisplaySettings,
+  onOpenSettings,
+  onClose,
+}) => {
+  const scopeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      scopeRef.current?.querySelector<HTMLButtonElement>('[data-port-active="true"]')?.focus() ??
+        scopeRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const quickPorts = TV_INPUT_PORTS.filter((p) =>
+    ['hdmi-1', 'hdmi-2', 'hdmi-3', 'vga', 'av', 'usb'].includes(p.id)
+  );
+
+  return (
+    <div
+      ref={scopeRef}
+      role="dialog"
+      aria-label="Sources and Input Ports"
+      data-remote-scope="true"
+      className="overlay-backdrop fixed inset-0 z-50 flex flex-col items-center justify-center backdrop-blur-2xl px-8 py-8 animate-overlay-in overflow-y-auto"
     >
-      <Icon name="close" size={18} />
-    </button>
-    <h2 className="font-display text-[30px] font-bold tracking-tight text-white">
-      Sources
-    </h2>
-    <p className="mt-2.5 max-w-lg text-center text-[14px] leading-relaxed text-white/70">
-      Fire TV sticks have no HDMI inputs — they plug into one. In the web edition, these open your display and launcher settings.
-    </p>
-    <div className="mt-8 flex w-full max-w-[380px] flex-col gap-3">
-      {[
-        { icon: 'tv' as const, label: 'TV Inputs', action: () => onNotify('No HDMI input screen available in browser') },
-        { icon: 'picture' as const, label: 'Display & Sounds Settings', action: onOpenDisplaySettings },
-        { icon: 'gear' as const, label: 'Launcher Settings', action: onOpenSettings },
-        { icon: 'home' as const, label: 'Return to Home', action: onClose },
-      ].map((entry) => (
+      <button
+        type="button"
+        aria-label="Close sources"
+        onClick={onClose}
+        className="glass-pill glass-circle-interactive absolute right-8 top-6 flex h-10 w-10 items-center justify-center rounded-full cursor-pointer"
+      >
+        <Icon name="close" size={18} />
+      </button>
+      <h2 className="font-display text-[30px] font-bold tracking-tight">
+        Inputs &amp; Ports
+      </h2>
+      <p className="theme-muted-text mt-2 max-w-lg text-center text-[14px] leading-relaxed">
+        Choose an HDMI, VGA, AV, or USB input. On TVs with built-in ports, selection switches directly via TV Input Manager.
+      </p>
+      <div className="mt-7 grid w-full max-w-[680px] grid-cols-1 sm:grid-cols-2 gap-3">
+        {quickPorts.map((port) => {
+          const active = selectedInput === port.id;
+          return (
+            <button
+              key={port.id}
+              type="button"
+              data-port-active={active ? 'true' : undefined}
+              onClick={() => onSelectInput(port.id)}
+              className={`glass-pill glass-pill-interactive flex w-full items-center justify-between gap-3 rounded-full px-5 py-3 text-left text-[14px] font-medium transition-all duration-150 cursor-pointer ${
+                active ? 'glass-pill-active' : ''
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Icon name={port.icon} size={19} />
+                <span className="truncate">{port.label}</span>
+              </span>
+              {active && <Icon name="check" size={16} />}
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
         <button
-          key={entry.label}
           type="button"
-          onClick={entry.action}
-          className="glass-pill glass-pill-interactive flex w-full items-center gap-3.5 rounded-full px-5 py-3 text-left text-[14px] font-medium text-white transition-all duration-150 cursor-pointer"
+          onClick={onOpenAllPorts}
+          className="glass-pill glass-pill-interactive flex items-center gap-2 rounded-full px-5 py-2 text-[13px] font-medium cursor-pointer"
         >
-          <Icon name={entry.icon} size={20} />
-          <span>{entry.label}</span>
+          <Icon name="hdmi" size={16} />
+          <span>All Ports in Settings</span>
         </button>
-      ))}
+        <button
+          type="button"
+          onClick={onOpenDisplaySettings}
+          className="glass-pill glass-pill-interactive flex items-center gap-2 rounded-full px-5 py-2 text-[13px] font-medium cursor-pointer"
+        >
+          <Icon name="picture" size={16} />
+          <span>Display Settings</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="glass-pill glass-pill-interactive flex items-center gap-2 rounded-full px-5 py-2 text-[13px] font-medium cursor-pointer"
+        >
+          <Icon name="gear" size={16} />
+          <span>Settings</span>
+        </button>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 /* ----------------------------------------------------------- Folder Overlay */
 export const FolderOverlay: React.FC<{

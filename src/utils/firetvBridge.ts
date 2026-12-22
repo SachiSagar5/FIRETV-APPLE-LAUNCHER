@@ -6,22 +6,85 @@ export interface NativeFireTvApp {
   iconDataUrl?: string;
 }
 
+export interface NativeTvInput {
+  id: string;
+  label: string;
+  type: number;
+}
+
+export interface NativeStorageRoot {
+  name: string;
+  path: string;
+  totalBytes: number;
+  freeBytes: number;
+  isPrimary: boolean;
+}
+
+export interface NativeStorageEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+  updatedAt: number;
+  mime: string;
+  childCount: number;
+  canWrite: boolean;
+}
+
+export interface NativeFsResult {
+  ok: boolean;
+  path?: string;
+  error?: string;
+}
+
+export interface NativeDirResult {
+  ok: boolean;
+  path?: string;
+  entries?: NativeStorageEntry[];
+  error?: string;
+}
+
+export interface NativeTextResult {
+  ok: boolean;
+  path?: string;
+  content?: string;
+  error?: string;
+}
+
 export interface FireTvBridgeApi {
   isFireTvNative: () => boolean;
   getInstalledApps: () => string; // JSON array of NativeFireTvApp
   requestInstalledAppsAsync?: () => void;
   launchApp: (packageName: string) => boolean;
+  switchToFireTvLauncher?: () => boolean;
+  getTvInputs?: () => string;
+  switchTvInput?: (portId: string, label: string) => boolean;
   openSystemSettings: (section: string) => boolean;
   isAccessibilityEnabled: () => boolean;
   openAccessibilitySettings: () => boolean;
   setRedirectEnabled: (enabled: boolean) => void;
   getDeviceInfo: () => string; // JSON object
+  // Native TV storage / File Manager
+  hasStoragePermission?: () => boolean;
+  requestStoragePermission?: () => boolean;
+  getStorageRoots?: () => string;
+  listStorageDir?: (dirPath: string) => string;
+  createStorageFolder?: (parentPath: string, name: string) => string;
+  createTextFile?: (parentPath: string, name: string, content: string) => string;
+  readTextFile?: (filePath: string) => string;
+  writeTextFile?: (filePath: string, content: string) => string;
+  renameStorageEntry?: (path: string, newName: string) => string;
+  deleteStorageEntry?: (path: string) => string;
+  copyOrMoveStorageEntry?: (srcPath: string, destDirPath: string, move: boolean) => string;
+  getStoragePreviewUrl?: (filePath: string) => string;
+  openStorageFile?: (filePath: string) => boolean;
 }
 
 declare global {
   interface Window {
     FireTVBridge?: FireTvBridgeApi;
     __onFireTvAppsLoaded?: (json: string) => void;
+    __onFireTvStoragePermissionChanged?: () => void;
   }
 }
 
@@ -102,6 +165,36 @@ export function launchNativeApp(packageName: string): boolean {
   }
 }
 
+export function switchToNativeFireTvLauncher(): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.switchToFireTvLauncher?.());
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeTvInputs(): NativeTvInput[] {
+  if (!isNativeFireTv()) return [];
+  try {
+    const raw = window.FireTVBridge?.getTvInputs?.();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as NativeTvInput[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function switchNativeTvInput(portId: string, label: string): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.switchTvInput?.(portId, label));
+  } catch {
+    return false;
+  }
+}
+
 export function openNativeSettings(section: string): boolean {
   if (!isNativeFireTv()) return false;
   try {
@@ -133,6 +226,150 @@ export function openNativeAccessibilitySettings(): boolean {
   if (!isNativeFireTv()) return false;
   try {
     return Boolean(window.FireTVBridge?.openAccessibilitySettings());
+  } catch {
+    return false;
+  }
+}
+
+// ── Native TV File Manager helpers ──
+
+export function hasNativeFileManager(): boolean {
+  return isNativeFireTv() && typeof window.FireTVBridge?.listStorageDir === 'function';
+}
+
+export function hasNativeStoragePermission(): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.hasStoragePermission?.());
+  } catch {
+    return false;
+  }
+}
+
+export function requestNativeStoragePermission(): boolean {
+  if (!isNativeFireTv()) return false;
+  try {
+    return Boolean(window.FireTVBridge?.requestStoragePermission?.());
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeStoragePermissionChange(cb: () => void): () => void {
+  if (!isNativeFireTv()) return () => {};
+  window.__onFireTvStoragePermissionChanged = cb;
+  return () => {
+    if (window.__onFireTvStoragePermissionChanged === cb) {
+      delete window.__onFireTvStoragePermissionChanged;
+    }
+  };
+}
+
+export function getNativeStorageRoots(): NativeStorageRoot[] {
+  if (!hasNativeFileManager()) return [];
+  try {
+    const raw = window.FireTVBridge?.getStorageRoots?.();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as NativeStorageRoot[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function listNativeStorageDir(dirPath: string): NativeDirResult {
+  if (!hasNativeFileManager()) return { ok: false, error: 'Native storage unavailable' };
+  try {
+    const raw = window.FireTVBridge?.listStorageDir?.(dirPath);
+    if (!raw) return { ok: false, error: 'Empty response from storage bridge' };
+    return JSON.parse(raw) as NativeDirResult;
+  } catch {
+    return { ok: false, error: 'Failed to parse directory listing' };
+  }
+}
+
+export function createNativeStorageFolder(parentPath: string, name: string): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.createStorageFolder?.(parentPath, name);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to create folder' };
+  }
+}
+
+export function createNativeTextFile(
+  parentPath: string,
+  name: string,
+  content: string
+): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.createTextFile?.(parentPath, name, content);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to create file' };
+  }
+}
+
+export function readNativeTextFile(filePath: string): NativeTextResult {
+  try {
+    const raw = window.FireTVBridge?.readTextFile?.(filePath);
+    return raw ? (JSON.parse(raw) as NativeTextResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to read file' };
+  }
+}
+
+export function writeNativeTextFile(filePath: string, content: string): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.writeTextFile?.(filePath, content);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to save file' };
+  }
+}
+
+export function renameNativeStorageEntry(path: string, newName: string): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.renameStorageEntry?.(path, newName);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to rename item' };
+  }
+}
+
+export function deleteNativeStorageEntry(path: string): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.deleteStorageEntry?.(path);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: 'Failed to delete item' };
+  }
+}
+
+export function copyOrMoveNativeStorageEntry(
+  srcPath: string,
+  destDirPath: string,
+  move: boolean
+): NativeFsResult {
+  try {
+    const raw = window.FireTVBridge?.copyOrMoveStorageEntry?.(srcPath, destDirPath, move);
+    return raw ? (JSON.parse(raw) as NativeFsResult) : { ok: false, error: 'Unavailable' };
+  } catch {
+    return { ok: false, error: move ? 'Failed to move item' : 'Failed to copy item' };
+  }
+}
+
+export function getNativeStoragePreviewUrl(filePath: string): string {
+  try {
+    return window.FireTVBridge?.getStoragePreviewUrl?.(filePath) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function openNativeStorageFile(filePath: string): boolean {
+  try {
+    return Boolean(window.FireTVBridge?.openStorageFile?.(filePath));
   } catch {
     return false;
   }

@@ -10,6 +10,8 @@ export type IconName =
   | 'gamepad'
   | 'accessibility'
   | 'tv'
+  | 'hdmi'
+  | 'exit'
   | 'switcher'
   | 'sparkles'
   | 'sliders'
@@ -90,12 +92,14 @@ export interface LauncherPrefs {
   dndEnabled: boolean;
   volume: number; // 0..100
   activeProfileId: string;
+  selectedInput: string; // 'hdmi-1', 'hdmi-2', 'vga', 'av', etc.
 }
 
 export type SettingsCategory =
   | 'Control Center'
   | 'Appearance'
   | 'Home Screen'
+  | 'Inputs & Ports'
   | 'Remote and Devices'
   | 'Users and Accounts'
   | 'Picture'

@@ -1,18 +1,26 @@
 package com.sachi.tvlauncher
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.tv.TvContract
+import android.media.tv.TvInputInfo
+import android.media.tv.TvInputManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Base64
@@ -24,6 +32,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -36,9 +45,11 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -48,6 +59,7 @@ class MainActivity : Activity() {
         private const val APP_ORIGIN = "appassets.androidplatform.net"
         private const val LAUNCHER_BASE_URL = "file:///android_asset/web/"
         private const val LAUNCHER_URL = "${LAUNCHER_BASE_URL}index.html"
+        const val REQ_STORAGE_PERMISSION = 4102
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -87,7 +99,8 @@ class MainActivity : Activity() {
             errorOverlay?.visibility = View.GONE
             triedBaseUrlFallback = false
 
-            WebView.setWebContentsDebuggingEnabled(true)
+            val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            WebView.setWebContentsDebuggingEnabled(isDebuggable)
 
             val wv = WebView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
@@ -378,11 +391,64 @@ class MainActivity : Activity() {
         super.onResume()
         enterImmersiveMode()
         webView?.onResume()
+        if (getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE).getBoolean("redirect_enabled", true)) {
+            HomeRedirectService.clearAllowDefaultHome()
+        }
+        notifyStoragePermissionChanged()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE_PERMISSION) {
+            notifyStoragePermissionChanged()
+        }
+    }
+
+    private fun notifyStoragePermissionChanged() {
+        val wv = webView ?: return
+        wv.evaluateJavascript(
+            "try{if(window.__onFireTvStoragePermissionChanged){window.__onFireTvStoragePermissionChanged();}}catch(e){}",
+            null
+        )
     }
 
     override fun onPause() {
         webView?.onPause()
         super.onPause()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val redirectEnabled = getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE)
+            .getBoolean("redirect_enabled", true)
+        if (redirectEnabled && !HomeRedirectService.isWithinExternalGrace()) {
+            try {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                }
+                startActivity(intent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onBackPressed() {
+        val wv = webView
+        if (wv != null && errorOverlay?.visibility != View.VISIBLE) {
+            dispatchKeyToWeb(wv, "Escape", 27)
+            return
+        }
+        // Stay on launcher rather than exiting
     }
 
     override fun onDestroy() {
@@ -399,44 +465,128 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        webView?.evaluateJavascript(
-            "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', keyCode: 3, bubbles: true }));",
-            null
-        )
+        webView?.let { dispatchKeyToWeb(it, "Home", 3) }
+    }
+
+    private fun dispatchKeyToWeb(wv: WebView, key: String, keyCode: Int) {
+        val keyLiteral = JSONObject.quote(key)
+        val js = "(function(){var el=document.activeElement;if(!el||el===document.body||el===document.documentElement){el=document.body||document;}var e=new KeyboardEvent('keydown',{key:$keyLiteral,keyCode:$keyCode,which:$keyCode,bubbles:true,cancelable:true});el.dispatchEvent(e);})();"
+        wv.evaluateJavascript(js, null)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val wv = webView
-        if (wv != null && errorOverlay?.visibility != View.VISIBLE && event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_BACK -> {
-                    wv.evaluateJavascript(
-                        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 4, bubbles: true }));",
-                        null
-                    )
+        if (wv == null || errorOverlay?.visibility == View.VISIBLE) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        val isDown = event.action == KeyEvent.ACTION_DOWN
+        val redirectEnabled = getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE)
+            .getBoolean("redirect_enabled", true)
+
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (isDown) dispatchKeyToWeb(wv, "ArrowUp", 38)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (isDown) dispatchKeyToWeb(wv, "ArrowDown", 40)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (isDown) dispatchKeyToWeb(wv, "ArrowLeft", 37)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (isDown) dispatchKeyToWeb(wv, "ArrowRight", 39)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (isDown) {
+                    val js = "(function(){" +
+                        "var a=document.activeElement;" +
+                        "if(a&&a!==document.body&&a!==document.documentElement){" +
+                        "if(a.tagName==='INPUT'||a.tagName==='TEXTAREA'){" +
+                        "var ev=new KeyboardEvent('keydown',{key:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});" +
+                        "a.dispatchEvent(ev);" +
+                        "if(a.type==='range'){a.focus();}" +
+                        "}else{a.click();}" +
+                        "}else{" +
+                        "var scope=document.querySelector('[role=\"menu\"],[data-remote-scope=\"true\"],[role=\"dialog\"]');" +
+                        "var target=scope?scope.querySelector('button,input,[tabindex=\"0\"]'):document.getElementById('dock-tile-0');" +
+                        "if(target)target.focus();" +
+                        "}" +
+                        "})();"
+                    wv.evaluateJavascript(js, null)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                if (isDown) dispatchKeyToWeb(wv, "Escape", 27)
+                return true
+            }
+            KeyEvent.KEYCODE_HOME -> {
+                if (redirectEnabled && !HomeRedirectService.isWithinExternalGrace()) {
+                    if (isDown) dispatchKeyToWeb(wv, "Home", 3)
                     return true
                 }
-                KeyEvent.KEYCODE_MENU -> {
-                    wv.evaluateJavascript(
-                        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));",
-                        null
-                    )
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    wv.evaluateJavascript(
-                        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));",
-                        null
-                    )
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_CENTER -> {
-                    wv.evaluateJavascript(
-                        "(function(){var a=document.activeElement;if(a&&a!==document.body){a.click();}else{var t=document.getElementById('dock-tile-0');if(t)t.focus();}})();",
-                        null
-                    )
-                    return true
-                }
+                return super.dispatchKeyEvent(event)
+            }
+            KeyEvent.KEYCODE_MENU -> {
+                if (isDown) dispatchKeyToWeb(wv, "m", 82)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaPlayPause", 85)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaPlay", 126)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaPause", 127)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaRewind", 89)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaFastForward", 90)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                if (isDown) dispatchKeyToWeb(wv, "MediaStop", 86)
+                return true
+            }
+            KeyEvent.KEYCODE_SEARCH -> {
+                if (isDown) dispatchKeyToWeb(wv, "/", 191)
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (isDown) dispatchKeyToWeb(wv, "PageUp", 33)
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (isDown) dispatchKeyToWeb(wv, "PageDown", 34)
+                return true
+            }
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                if (isDown) dispatchKeyToWeb(wv, "VolumeUp", 24)
+                return false
+            }
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                if (isDown) dispatchKeyToWeb(wv, "VolumeDown", 25)
+                return false
+            }
+            KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                if (isDown) dispatchKeyToWeb(wv, "AudioVolumeMute", 164)
+                return false
             }
         }
         return super.dispatchKeyEvent(event)
@@ -459,9 +609,10 @@ class MainActivity : Activity() {
 }
 
 class FireTvBridge(
-    private val context: Context,
+    private val activity: Activity,
     private val onAppsLoaded: (String) -> Unit
 ) {
+    private val context: Context = activity.applicationContext
     private val prefs = context.getSharedPreferences("firetv_launcher_native", Context.MODE_PRIVATE)
     private val loading = AtomicBoolean(false)
 
@@ -479,7 +630,8 @@ class FireTvBridge(
     fun getInstalledApps(): String {
         cachedAppsJson?.let { return it }
         return try {
-            queryApps(includeIcons = false)
+            val resolved = collectResolvedApps()
+            buildAppsJson(resolved, includeIcons = false)
         } catch (_: Throwable) {
             "[]"
         }
@@ -490,12 +642,15 @@ class FireTvBridge(
         if (!loading.compareAndSet(false, true)) return
         Thread {
             try {
+                // Query PackageManager once instead of twice
+                val resolved = collectResolvedApps()
+
                 // First send fast text list so real Fire TV apps appear quickly
-                val fastJson = queryApps(includeIcons = false)
+                val fastJson = buildAppsJson(resolved, includeIcons = false)
                 onAppsLoaded(fastJson)
 
                 // Then enrich with compact resized icons off the UI thread
-                val withIconsJson = queryApps(includeIcons = true)
+                val withIconsJson = buildAppsJson(resolved, includeIcons = true)
                 cachedAppsJson = withIconsJson
                 onAppsLoaded(withIconsJson)
             } catch (t: Throwable) {
@@ -507,15 +662,19 @@ class FireTvBridge(
         }.start()
     }
 
-    private fun queryApps(includeIcons: Boolean): String {
+    private data class ResolvedAppItem(
+        val info: ResolveInfo,
+        val pkg: String,
+        val label: String,
+        val version: String
+    )
+
+    private fun collectResolvedApps(): List<ResolvedAppItem> {
         val pm = context.packageManager
         val selfPkg = context.packageName
         val seen = HashSet<String>()
-        val result = JSONArray()
-
+        val items = ArrayList<ResolvedAppItem>()
         val categories = listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)
-        var iconCount = 0
-        val maxIcons = 64
 
         for (cat in categories) {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(cat)
@@ -538,31 +697,42 @@ class FireTvBridge(
                 } catch (_: Throwable) {
                     "1.0"
                 }
-
-                val iconDataUrl = if (includeIcons && iconCount < maxIcons) {
-                    try {
-                        val banner = info.activityInfo.loadBanner(pm)
-                        val drawable = banner ?: info.loadIcon(pm)
-                        drawable?.let {
-                            val isBanner = banner != null
-                            drawableToDataUrl(it, isBanner).also { url ->
-                                if (!url.isNullOrEmpty()) iconCount++
-                            }
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                } else null
-
-                val obj = JSONObject().apply {
-                    put("label", label)
-                    put("packageName", pkg)
-                    put("category", guessCategory(pkg, label))
-                    put("version", version)
-                    if (!iconDataUrl.isNullOrEmpty()) put("iconDataUrl", iconDataUrl)
-                }
-                result.put(obj)
+                items.add(ResolvedAppItem(info, pkg, label, version))
             }
+        }
+        return items
+    }
+
+    private fun buildAppsJson(items: List<ResolvedAppItem>, includeIcons: Boolean): String {
+        val pm = context.packageManager
+        val result = JSONArray()
+        var iconCount = 0
+        val maxIcons = 64
+
+        for (item in items) {
+            val iconDataUrl = if (includeIcons && iconCount < maxIcons) {
+                try {
+                    val banner = item.info.activityInfo.loadBanner(pm)
+                    val drawable = banner ?: item.info.loadIcon(pm)
+                    drawable?.let {
+                        val isBanner = banner != null
+                        drawableToDataUrl(it, isBanner).also { url ->
+                            if (!url.isNullOrEmpty()) iconCount++
+                        }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            } else null
+
+            val obj = JSONObject().apply {
+                put("label", item.label)
+                put("packageName", item.pkg)
+                put("category", guessCategory(item.pkg, item.label))
+                put("version", item.version)
+                if (!iconDataUrl.isNullOrEmpty()) put("iconDataUrl", iconDataUrl)
+            }
+            result.put(obj)
         }
         return result.toString()
     }
@@ -605,8 +775,135 @@ class FireTvBridge(
     }
 
     @JavascriptInterface
+    fun switchToFireTvLauncher(): Boolean {
+        return try {
+            // Pause Home redirect so the user actually lands and stays on default Fire TV launcher
+            HomeRedirectService.allowDefaultHome(120_000L)
+            prefs.edit().putBoolean("redirect_enabled", false).apply()
+
+            val pm = context.packageManager
+            val preferredPackages = listOf(
+                "com.amazon.tv.launcher",
+                "com.amazon.firehomestarter",
+                "com.google.android.tvlauncher",
+                "com.google.android.apps.tv.launcherx"
+            )
+            for (pkg in preferredPackages) {
+                val intent = pm.getLeanbackLaunchIntentForPackage(pkg)
+                    ?: pm.getLaunchIntentForPackage(pkg)
+                    ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg)
+                if (intent.resolveActivity(pm) != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    context.startActivity(intent)
+                    return true
+                }
+            }
+
+            // Fallback: pick any other HOME activity installed on the device
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val candidates = pm.queryIntentActivities(homeIntent, 0)
+            for (info in candidates) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName) continue
+                val launch = Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_HOME)
+                    .setClassName(pkg, info.activityInfo.name)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                context.startActivity(launch)
+                return true
+            }
+            false
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "switchToFireTvLauncher failed", t)
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun getTvInputs(): String {
+        val result = JSONArray()
+        return try {
+            val tvManager = context.getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
+                ?: return "[]"
+            for (input in tvManager.tvInputList) {
+                if (input.isPassthroughInput) {
+                    val label = input.loadLabel(context)?.toString()?.trim().orEmpty()
+                    result.put(
+                        JSONObject().apply {
+                            put("id", input.id)
+                            put("label", if (label.isNotEmpty()) label else input.id)
+                            put("type", input.type)
+                        }
+                    )
+                }
+            }
+            result.toString()
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    @JavascriptInterface
+    fun switchTvInput(portId: String, label: String): Boolean {
+        return try {
+            HomeRedirectService.markExternalAppLaunched()
+            val normPort = portId.lowercase()
+            val normLabel = label.lowercase()
+
+            // 1. Try real Android TV / Fire TV Edition hardware TvInputManager passthrough input
+            val tvManager = context.getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
+            if (tvManager != null) {
+                val inputs = tvManager.tvInputList.filter { it.isPassthroughInput }
+                val match = inputs.firstOrNull { info ->
+                    val infoLabel = info.loadLabel(context)?.toString()?.lowercase().orEmpty()
+                    val infoId = info.id.lowercase()
+                    when {
+                        normPort.startsWith("hdmi-1") -> infoLabel.contains("hdmi 1") || infoLabel.contains("hdmi1") || infoId.contains("hw5") || infoId.contains("hdmi1")
+                        normPort.startsWith("hdmi-2") -> infoLabel.contains("hdmi 2") || infoLabel.contains("hdmi2") || infoId.contains("hw6") || infoId.contains("hdmi2")
+                        normPort.startsWith("hdmi-3") -> infoLabel.contains("hdmi 3") || infoLabel.contains("hdmi3") || infoId.contains("hw7") || infoId.contains("hdmi3")
+                        normPort.startsWith("hdmi-4") -> infoLabel.contains("hdmi 4") || infoLabel.contains("hdmi4") || infoId.contains("hw8") || infoId.contains("hdmi4")
+                        normPort == "vga" -> info.type == TvInputInfo.TYPE_VGA || infoLabel.contains("vga") || infoLabel.contains("pc")
+                        normPort == "av" -> info.type == TvInputInfo.TYPE_COMPOSITE || infoLabel.contains("av") || infoLabel.contains("composite")
+                        normPort == "component" -> info.type == TvInputInfo.TYPE_COMPONENT || infoLabel.contains("component")
+                        normPort == "live-tv" -> info.type == TvInputInfo.TYPE_TUNER || infoLabel.contains("tv") || infoLabel.contains("antenna")
+                        else -> infoLabel.contains(normLabel)
+                    }
+                }
+                if (match != null) {
+                    val uri = TvContract.buildChannelUriForPassthroughInput(match.id)
+                    val viewIntent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (viewIntent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(viewIntent)
+                        return true
+                    }
+                }
+            }
+
+            // 2. Fallback to Fire TV / Android TV system input picker intents
+            val fallbackActions = listOf(
+                "com.amazon.tv.inputpreference.ACTION_INPUT_SWITCHER",
+                "android.media.tv.action.SETUP_INPUTS",
+                Settings.ACTION_DISPLAY_SETTINGS
+            )
+            for (action in fallbackActions) {
+                val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(intent)
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun setRedirectEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("redirect_enabled", enabled).apply()
+        if (enabled) {
+            HomeRedirectService.clearAllowDefaultHome()
+        }
     }
 
     @JavascriptInterface
@@ -626,6 +923,416 @@ class FireTvBridge(
 
     @JavascriptInterface
     fun openAccessibilitySettings(): Boolean = openSystemSettings("accessibility")
+
+    // ── Native TV Storage / Default File Manager Bridge ──
+
+    @JavascriptInterface
+    fun hasStoragePermission(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
+                    context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun requestStoragePermission(): Boolean {
+        return try {
+            HomeRedirectService.markExternalAppLaunched()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val actions = listOf(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                )
+                for (intent in actions) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (intent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(intent)
+                        return true
+                    }
+                }
+                false
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                activity.runOnUiThread {
+                    activity.requestPermissions(
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        ),
+                        MainActivity.REQ_STORAGE_PERMISSION
+                    )
+                }
+                true
+            } else {
+                true
+            }
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "requestStoragePermission failed", t)
+            false
+        }
+    }
+
+    private fun getAllowedStorageRoots(): List<File> {
+        val roots = ArrayList<File>()
+        val seen = HashSet<String>()
+
+        fun addRoot(dir: File?) {
+            if (dir == null) return
+            val canonical = try {
+                dir.canonicalFile
+            } catch (_: Throwable) {
+                return
+            }
+            if (canonical.exists() && canonical.isDirectory && seen.add(canonical.absolutePath)) {
+                roots.add(canonical)
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        addRoot(Environment.getExternalStorageDirectory())
+
+        // Detect removable USB / SD card volumes mounted under /storage/*
+        try {
+            val storageDir = File("/storage")
+            val children = storageDir.listFiles()
+            if (children != null) {
+                for (child in children) {
+                    val name = child.name.lowercase()
+                    if (name == "self" || name == "emulated" || name == "knox-emulated") continue
+                    if (child.isDirectory && child.canRead()) {
+                        addRoot(child)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Also check app-reported external volumes to catch Fire TV USB paths
+        try {
+            val extDirs = context.getExternalFilesDirs(null)
+            for (d in extDirs) {
+                if (d == null) continue
+                val marker = "/Android/data/"
+                val idx = d.absolutePath.indexOf(marker)
+                if (idx > 0) {
+                    val volRoot = File(d.absolutePath.substring(0, idx))
+                    if (volRoot.canRead()) addRoot(volRoot)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return roots
+    }
+
+    private fun resolveAllowedFile(rawPath: String): File? {
+        if (rawPath.isBlank()) return null
+        return try {
+            val target = File(rawPath).canonicalFile
+            val targetPath = target.absolutePath
+            val allowed = getAllowedStorageRoots().any { root ->
+                val rootPath = root.absolutePath
+                targetPath == rootPath || targetPath.startsWith("$rootPath/")
+            }
+            if (allowed) target else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun sanitizeEntryName(name: String): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
+        if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000')) return null
+        return trimmed
+    }
+
+    private fun guessMimeType(file: File): String {
+        val ext = file.extension.lowercase()
+        if (ext == "apk") return "application/vnd.android.package-archive"
+        val mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        if (!mapped.isNullOrEmpty()) return mapped
+        return when (ext) {
+            "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
+            "avi" -> "video/x-msvideo"
+            "flac" -> "audio/flac"
+            "md", "log", "srt", "ini", "cfg", "xml", "json", "csv", "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun jsonError(message: String): String {
+        return JSONObject().apply {
+            put("ok", false)
+            put("error", message)
+        }.toString()
+    }
+
+    private fun jsonOk(extraPath: String? = null): String {
+        return JSONObject().apply {
+            put("ok", true)
+            if (extraPath != null) put("path", extraPath)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun getStorageRoots(): String {
+        val arr = JSONArray()
+        return try {
+            val roots = getAllowedStorageRoots()
+            @Suppress("DEPRECATION")
+            val primaryPath = try {
+                Environment.getExternalStorageDirectory().canonicalPath
+            } catch (_: Throwable) {
+                ""
+            }
+            roots.forEachIndexed { idx, root ->
+                var total = 0L
+                var free = 0L
+                try {
+                    val stat = StatFs(root.absolutePath)
+                    total = stat.totalBytes
+                    free = stat.availableBytes
+                } catch (_: Throwable) {
+                }
+                val isPrimary = root.absolutePath == primaryPath || idx == 0
+                val label = if (isPrimary) "Internal Storage" else "USB (${root.name})"
+                arr.put(
+                    JSONObject().apply {
+                        put("name", label)
+                        put("path", root.absolutePath)
+                        put("totalBytes", total)
+                        put("freeBytes", free)
+                        put("isPrimary", isPrimary)
+                    }
+                )
+            }
+            arr.toString()
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    @JavascriptInterface
+    fun listStorageDir(dirPath: String): String {
+        return try {
+            val dir = resolveAllowedFile(dirPath) ?: return jsonError("Access denied")
+            if (!dir.exists() || !dir.isDirectory) return jsonError("Folder not found")
+            val children = dir.listFiles() ?: return jsonError("Permission denied or unreadable folder")
+
+            val entries = ArrayList<JSONObject>(children.size)
+            for (f in children) {
+                val isDir = f.isDirectory
+                entries.add(
+                    JSONObject().apply {
+                        put("name", f.name)
+                        put("path", f.absolutePath)
+                        put("isDirectory", isDir)
+                        put("sizeBytes", if (isDir) 0L else f.length())
+                        put("updatedAt", f.lastModified())
+                        put("mime", if (isDir) "inode/directory" else guessMimeType(f))
+                        put("childCount", if (isDir) (f.list()?.size ?: 0) else 0)
+                        put("canWrite", f.canWrite())
+                    }
+                )
+            }
+
+            entries.sortWith(
+                compareByDescending<JSONObject> { it.optBoolean("isDirectory") }
+                    .thenBy { it.optString("name").lowercase() }
+            )
+
+            val arr = JSONArray()
+            entries.forEach { arr.put(it) }
+            JSONObject().apply {
+                put("ok", true)
+                put("path", dir.absolutePath)
+                put("entries", arr)
+            }.toString()
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Could not read folder")
+        }
+    }
+
+    @JavascriptInterface
+    fun createStorageFolder(parentPath: String, name: String): String {
+        return try {
+            val parent = resolveAllowedFile(parentPath) ?: return jsonError("Invalid location")
+            val clean = sanitizeEntryName(name) ?: return jsonError("Invalid folder name")
+            val target = File(parent, clean)
+            if (target.exists()) return jsonError("Already exists")
+            if (target.mkdir()) jsonOk(target.absolutePath) else jsonError("Could not create folder (grant storage access)")
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Failed to create folder")
+        }
+    }
+
+    @JavascriptInterface
+    fun createTextFile(parentPath: String, name: String, content: String): String {
+        return try {
+            val parent = resolveAllowedFile(parentPath) ?: return jsonError("Invalid location")
+            val clean = sanitizeEntryName(name) ?: return jsonError("Invalid file name")
+            val target = File(parent, clean)
+            if (target.exists()) return jsonError("File already exists")
+            target.writeText(content, Charsets.UTF_8)
+            jsonOk(target.absolutePath)
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Failed to create file")
+        }
+    }
+
+    @JavascriptInterface
+    fun readTextFile(filePath: String): String {
+        return try {
+            val file = resolveAllowedFile(filePath) ?: return jsonError("Access denied")
+            if (!file.exists() || !file.isFile) return jsonError("File not found")
+            val maxBytes = 512 * 1024L
+            if (file.length() > maxBytes) {
+                return jsonError("File is larger than 512 KB. Open externally to view.")
+            }
+            val text = file.readText(Charsets.UTF_8)
+            JSONObject().apply {
+                put("ok", true)
+                put("path", file.absolutePath)
+                put("content", text)
+            }.toString()
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Failed to read file")
+        }
+    }
+
+    @JavascriptInterface
+    fun writeTextFile(filePath: String, content: String): String {
+        return try {
+            val file = resolveAllowedFile(filePath) ?: return jsonError("Access denied")
+            if (file.exists() && file.isDirectory) return jsonError("Target is a folder")
+            file.writeText(content, Charsets.UTF_8)
+            jsonOk(file.absolutePath)
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Failed to save file")
+        }
+    }
+
+    @JavascriptInterface
+    fun renameStorageEntry(path: String, newName: String): String {
+        return try {
+            val src = resolveAllowedFile(path) ?: return jsonError("Access denied")
+            if (!src.exists()) return jsonError("Item not found")
+            if (getAllowedStorageRoots().any { it.absolutePath == src.absolutePath }) {
+                return jsonError("Cannot rename a storage root")
+            }
+            val clean = sanitizeEntryName(newName) ?: return jsonError("Invalid name")
+            val parent = src.parentFile ?: return jsonError("Invalid parent folder")
+            val dest = File(parent, clean)
+            if (dest.exists()) return jsonError("An item with that name already exists")
+            if (src.renameTo(dest)) jsonOk(dest.absolutePath) else jsonError("Rename failed")
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Rename failed")
+        }
+    }
+
+    @JavascriptInterface
+    fun deleteStorageEntry(path: String): String {
+        return try {
+            val target = resolveAllowedFile(path) ?: return jsonError("Access denied")
+            if (!target.exists()) return jsonError("Item not found")
+            if (getAllowedStorageRoots().any { it.absolutePath == target.absolutePath }) {
+                return jsonError("Cannot delete a storage root")
+            }
+            val ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+            if (ok) jsonOk() else jsonError("Delete failed (check storage access)")
+        } catch (t: Throwable) {
+            jsonError(t.message ?: "Delete failed")
+        }
+    }
+
+    @JavascriptInterface
+    fun copyOrMoveStorageEntry(srcPath: String, destDirPath: String, move: Boolean): String {
+        return try {
+            val src = resolveAllowedFile(srcPath) ?: return jsonError("Invalid source")
+            val destDir = resolveAllowedFile(destDirPath) ?: return jsonError("Invalid destination")
+            if (!src.exists()) return jsonError("Source not found")
+            if (!destDir.exists() || !destDir.isDirectory) return jsonError("Destination folder not found")
+            if (getAllowedStorageRoots().any { it.absolutePath == src.absolutePath }) {
+                return jsonError("Cannot move or copy a storage root")
+            }
+            if (src.isDirectory && (destDir.absolutePath == src.absolutePath || destDir.absolutePath.startsWith("${src.absolutePath}/"))) {
+                return jsonError("Cannot place a folder inside itself")
+            }
+            var dest = File(destDir, src.name)
+            if (dest.absolutePath == src.absolutePath) {
+                if (move) return jsonOk(dest.absolutePath)
+                val base = src.nameWithoutExtension
+                val ext = if (src.extension.isNotEmpty() && !src.isDirectory) ".${src.extension}" else ""
+                var idx = 1
+                while (dest.exists()) {
+                    dest = File(destDir, "$base copy $idx$ext")
+                    idx++
+                }
+            } else if (dest.exists()) {
+                return jsonError("An item named \"${dest.name}\" already exists here")
+            }
+
+            if (move && src.renameTo(dest)) {
+                return jsonOk(dest.absolutePath)
+            }
+
+            val copied = if (src.isDirectory) {
+                src.copyRecursively(dest, overwrite = false)
+            } else {
+                src.copyTo(dest, overwrite = false)
+                true
+            }
+            if (!copied) return jsonError("Copy failed")
+            if (move) {
+                val deleted = if (src.isDirectory) src.deleteRecursively() else src.delete()
+                if (!deleted) return jsonError("Copied, but failed to remove original")
+            }
+            jsonOk(dest.absolutePath)
+        } catch (t: Throwable) {
+            jsonError(t.message ?: if (move) "Move failed" else "Copy failed")
+        }
+    }
+
+    @JavascriptInterface
+    fun getStoragePreviewUrl(filePath: String): String {
+        val file = resolveAllowedFile(filePath) ?: return ""
+        if (!file.exists() || !file.isFile) return ""
+        return Uri.fromFile(file).toString()
+    }
+
+    @JavascriptInterface
+    fun openStorageFile(filePath: String): Boolean {
+        return try {
+            val file = resolveAllowedFile(filePath) ?: return false
+            if (!file.exists() || !file.isFile) return false
+            val mime = guessMimeType(file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+                HomeRedirectService.markExternalAppLaunched()
+                context.startActivity(intent)
+                true
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            Log.e("FireTVLauncher", "openStorageFile failed", t)
+            false
+        }
+    }
 
     @JavascriptInterface
     fun getDeviceInfo(): String {

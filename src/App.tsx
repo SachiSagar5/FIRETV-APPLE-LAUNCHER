@@ -26,11 +26,14 @@ import {
 } from './utils/storage';
 import { playFocusSound, playSelectSound } from './utils/sound';
 import { fetchTmdbTrending } from './utils/tmdb';
+import { getInputPort } from './data/inputs';
 import {
   isNativeFireTv,
   launchNativeApp,
   setNativeRedirectEnabled,
   subscribeNativeInstalledApps,
+  switchNativeTvInput,
+  switchToNativeFireTvLauncher,
 } from './utils/firetvBridge';
 import { TopBar } from './components/TopBar';
 import { TopShelfContent } from './components/TopShelf';
@@ -81,19 +84,21 @@ export function App() {
 
   const [featured, setFeatured] = useState<FeaturedItem[]>(FEATURED_ITEMS);
   const [featuredIndex, setFeaturedIndex] = useState(0);
+  const [prevFeaturedIndex, setPrevFeaturedIndex] = useState<number | null>(null);
   const [featuredDir, setFeaturedDir] = useState<'next' | 'prev'>('next');
   const [overlay, setOverlay] = useState<ActiveOverlay>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [prompt, setPrompt] = useState<PromptState>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [focusedLabel, setFocusedLabel] = useState<string>('');
-  const [scrollFrac, setScrollFrac] = useState(0);
   const [clockText, setClockText] = useState(() => formatClock(new Date(), loadPrefs().clock24h));
   const [online, setOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollBackdropRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const lastInteractionRef = useRef<number>(Date.now());
   const lastMenuRef = useRef<number>(0);
@@ -150,7 +155,7 @@ export function App() {
     setHiddenPkgs(loadHiddenPackages(prefs.activeProfileId));
   }, [prefs.activeProfileId]);
 
-  // Apply theme & animations classes to <html>
+  // Apply theme, accent CSS custom properties & animations classes to <html>
   useEffect(() => {
     const html = document.documentElement;
     if (prefs.theme === 0) {
@@ -161,7 +166,26 @@ export function App() {
       html.classList.add('theme-light');
     }
     html.classList.toggle('no-animations', !prefs.animations);
-  }, [prefs.theme, prefs.animations]);
+
+    const hex = accentColor.replace('#', '');
+    const r = parseInt(hex.slice(0, 2), 16) || 10;
+    const g = parseInt(hex.slice(2, 4), 16) || 132;
+    const b = parseInt(hex.slice(4, 6), 16) || 255;
+    html.style.setProperty('--accent', accentColor);
+    html.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.24)`);
+    html.style.setProperty('--accent-glow', `rgba(${r}, ${g}, ${b}, 0.45)`);
+  }, [prefs.theme, prefs.animations, accentColor]);
+
+  // Initial remote focus on first dock tile so Fire TV D-pad works immediately
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        document.getElementById('dock-tile-0')?.focus();
+      }
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, []);
 
   // Keep native Fire TV Accessibility Service preference in sync when running inside APK
   useEffect(() => {
@@ -239,6 +263,7 @@ export function App() {
       const forwardDist = (idx - featuredIndex + len) % len;
       const backwardDist = (featuredIndex - idx + len) % len;
       setFeaturedDir(forwardDist <= backwardDist ? 'next' : 'prev');
+      setPrevFeaturedIndex(featuredIndex);
       setFeaturedIndex(idx);
     },
     [featured.length, featuredIndex]
@@ -249,7 +274,10 @@ export function App() {
     if (!prefs.heroAutoAdvance || overlay !== null || featured.length < 2) return;
     const id = window.setInterval(() => {
       setFeaturedDir('next');
-      setFeaturedIndex((i) => (i + 1) % featured.length);
+      setFeaturedIndex((i) => {
+        setPrevFeaturedIndex(i);
+        return (i + 1) % featured.length;
+      });
     }, 9000);
     return () => window.clearInterval(id);
   }, [prefs.heroAutoAdvance, overlay, featured.length]);
@@ -377,31 +405,129 @@ export function App() {
         }
         if (overlay) {
           setOverlay(null);
+          window.setTimeout(() => {
+            document.getElementById('dock-tile-0')?.focus();
+          }, 50);
         }
+        return;
+      }
+
+      // Volume HUD sync (hardware volume still handled natively by Fire TV)
+      if (key === 'VolumeUp' || key === 'AudioVolumeUp') {
+        updatePrefs({ volume: Math.min(100, prefs.volume + 5) });
+        showToast(`Volume ${Math.min(100, prefs.volume + 5)}%`);
+        return;
+      }
+      if (key === 'VolumeDown' || key === 'AudioVolumeDown') {
+        updatePrefs({ volume: Math.max(0, prefs.volume - 5) });
+        showToast(`Volume ${Math.max(0, prefs.volume - 5)}%`);
+        return;
+      }
+      if (key === 'AudioVolumeMute' && overlay?.type !== 'player') {
+        const nextVol = prefs.volume === 0 ? 70 : 0;
+        updatePrefs({ volume: nextVol });
+        showToast(nextVol === 0 ? 'Muted' : `Volume ${nextVol}%`);
         return;
       }
 
       if (inInput || overlay?.type === 'player' || overlay?.type === 'screensaver') return;
 
-      if (key === '/' && overlay === null) {
+      // Remote Media Stop closes any overlay back to Home
+      if (key === 'MediaStop' && overlay !== null) {
+        e.preventDefault();
+        returnToLauncherHome();
+        return;
+      }
+
+      // Remote Search key or "/"
+      if ((key === '/' || key === 'Search' || key === 'BrowserSearch') && overlay === null) {
         e.preventDefault();
         setOverlay({ type: 'search' });
-      } else if ((key === 'c' || key === 'C') && overlay === null) {
+        return;
+      }
+
+      // Remote Play/Pause honors Settings -> Control Center -> Play/Pause Button Opens
+      if (
+        (key === 'MediaPlayPause' || key === 'MediaPlay' || key === 'MediaPause' || key === 'c' || key === 'C') &&
+        overlay === null
+      ) {
         e.preventDefault();
-        setOverlay({ type: 'control' });
-      } else if (key === 'm' && overlay === null && target === document.body) {
-        const now = Date.now();
-        if (now - lastMenuRef.current < 450) {
-          setOverlay({ type: 'switcher' });
-        } else {
-          setOverlay({ type: 'control' });
+        if (prefs.playPauseAction === 1) setOverlay({ type: 'control' });
+        else if (prefs.playPauseAction === 2) setOverlay({ type: 'search' });
+        else if (prefs.playPauseAction === 3) setOverlay({ type: 'switcher' });
+        return;
+      }
+
+      // Rewind / Fast-Forward cycles Top Shelf featured slides on Home
+      if (overlay === null && (key === 'MediaRewind' || key === 'MediaFastForward')) {
+        e.preventDefault();
+        if (featured.length > 1) {
+          const delta = key === 'MediaFastForward' ? 1 : -1;
+          selectFeaturedIndex((featuredIndex + delta + featured.length) % featured.length);
         }
-        lastMenuRef.current = now;
+        return;
+      }
+
+      // Page Up / Page Down (Channel Up/Down on TV remotes) scrolls launcher smoothly
+      if (overlay === null && (key === 'PageUp' || key === 'PageDown')) {
+        e.preventDefault();
+        const scroller = scrollRef.current;
+        if (scroller) {
+          const delta = key === 'PageDown' ? scroller.clientHeight * 0.65 : -scroller.clientHeight * 0.65;
+          scroller.scrollBy({ top: delta, behavior: prefs.animations ? 'smooth' : 'auto' });
+        }
+        return;
+      }
+
+      // Menu key (when not on a focused tile with its own context menu)
+      if ((key === 'm' || key === 'M' || key === 'ContextMenu') && overlay === null) {
+        const onTile = target?.id?.startsWith('dock-tile-') || target?.id?.startsWith('grid-tile-');
+        if (!onTile) {
+          e.preventDefault();
+          const now = Date.now();
+          if (now - lastMenuRef.current < 450) {
+            setOverlay({ type: 'switcher' });
+          } else {
+            setOverlay({ type: 'control' });
+          }
+          lastMenuRef.current = now;
+          return;
+        }
+      }
+
+      // Ensure D-pad arrows always have a valid focused element on Home or inside overlays
+      if (
+        (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight') &&
+        (!target || target === document.body || target === document.documentElement)
+      ) {
+        e.preventDefault();
+        if (overlay !== null || contextMenu !== null) {
+          const scope = document.querySelector<HTMLElement>(
+            '[role="menu"], [data-remote-scope="true"], [role="dialog"]'
+          );
+          scope?.querySelector<HTMLElement>('button, input, [tabindex="0"]')?.focus();
+        } else {
+          document.getElementById('dock-tile-0')?.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
-  }, [overlay, contextMenu, prompt, prefs.redirectEnabled, returnToLauncherHome]);
+  }, [
+    overlay,
+    contextMenu,
+    prompt,
+    prefs.redirectEnabled,
+    prefs.playPauseAction,
+    prefs.volume,
+    prefs.animations,
+    featured.length,
+    featuredIndex,
+    selectFeaturedIndex,
+    updatePrefs,
+    showToast,
+    returnToLauncherHome,
+  ]);
 
   // Visible apps, dock, and grid resolution matching MainActivity.kt
   const visibleApps = useMemo(
@@ -460,6 +586,45 @@ export function App() {
     },
     [prefs.focusSounds]
   );
+
+  const handleSelectInput = useCallback(
+    (portId: string) => {
+      const port = getInputPort(portId);
+      updatePrefs({ selectedInput: port.id });
+      playSelectSound(prefs.focusSounds);
+      if (port.id === 'usb') {
+        setOverlay({ type: 'file-manager' });
+        showToast('Opened USB / Media File Manager');
+        return;
+      }
+      if (isNativeFireTv()) {
+        const switched = switchNativeTvInput(port.id, port.label);
+        showToast(
+          switched
+            ? `Switching to ${port.label}`
+            : `Selected ${port.label} (no hardware TV input switcher detected)`
+        );
+      } else {
+        showToast(`Active input set to ${port.label}`);
+      }
+    },
+    [prefs.focusSounds, updatePrefs, showToast]
+  );
+
+  const handleSwitchToFireTv = useCallback(() => {
+    playSelectSound(prefs.focusSounds);
+    if (isNativeFireTv()) {
+      const ok = switchToNativeFireTvLauncher();
+      if (ok) {
+        updatePrefs({ redirectEnabled: false });
+        showToast('Switching to default Fire TV launcher…');
+      } else {
+        showToast('Could not locate default Fire TV launcher on this device');
+      }
+    } else {
+      showToast('Switch to Fire TV opens the stock Fire TV launcher inside the APK');
+    }
+  }, [prefs.focusSounds, updatePrefs, showToast]);
 
   const cycleSleepTimer = useCallback(() => {
     const remaining = prefs.sleepAtMillis - Date.now();
@@ -628,13 +793,31 @@ export function App() {
     }
   };
 
-  const handleScroll = () => {
-    const scroller = scrollRef.current;
-    const dock = dockRef.current;
-    if (!scroller || !dock || dock.offsetTop <= 0) return;
-    const frac = Math.max(0, Math.min(1, scroller.scrollTop / dock.offsetTop));
-    setScrollFrac(frac);
-  };
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const scroller = scrollRef.current;
+      const dock = dockRef.current;
+      const backdrop = scrollBackdropRef.current;
+      if (!scroller || !dock || !backdrop || dock.offsetTop <= 0) return;
+      const frac = Math.max(0, Math.min(1, scroller.scrollTop / dock.offsetTop));
+      backdrop.style.opacity = frac.toFixed(3);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
+  // Unmount previous crossfading hero image once transition settles
+  useEffect(() => {
+    if (prevFeaturedIndex === null) return;
+    const t = window.setTimeout(() => setPrevFeaturedIndex(null), 920);
+    return () => window.clearTimeout(t);
+  }, [prevFeaturedIndex]);
 
   const currentFeatured = featured[featuredIndex] ?? featured[0];
   const gridColsClass =
@@ -654,32 +837,37 @@ export function App() {
 
   return (
     <div
-      className="relative h-screen w-screen overflow-hidden bg-[#05060A] text-white"
+      className="launcher-root relative h-screen w-screen overflow-hidden"
       onMouseMove={() => {
         lastInteractionRef.current = Date.now();
       }}
     >
-      {/* Full-screen directional crossfading Top Shelf Backdrop */}
+      {/* Full-screen directional crossfading Top Shelf Backdrop (only active + previous mounted) */}
       {featured.map((item, i) => {
         const active = i === featuredIndex;
+        const isPrev = i === prevFeaturedIndex;
+        if (!active && !isPrev) return null;
         const driftSign = featuredDir === 'next' ? 1 : -1;
         return (
           <div
             key={item.id}
-            className="pointer-events-none absolute inset-0 overflow-hidden will-change-[transform,opacity]"
+            className={`pointer-events-none absolute inset-0 overflow-hidden ${
+              active ? 'z-[1]' : 'z-0'
+            }`}
             style={{
               opacity: active ? 1 : 0,
               transform: active
                 ? 'translate3d(0, 0, 0) scale(1)'
                 : `translate3d(${driftSign * 2.8}%, 0, 0) scale(1.045)`,
               transition: prefs.animations
-                ? 'opacity 720ms cubic-bezier(0.22, 1, 0.36, 1), transform 880ms cubic-bezier(0.22, 1, 0.36, 1)'
+                ? 'opacity 700ms cubic-bezier(0.22, 1, 0.36, 1), transform 820ms cubic-bezier(0.22, 1, 0.36, 1)'
                 : 'none',
             }}
           >
             <img
               src={item.posterUrl}
               alt={item.title}
+              decoding="async"
               referrerPolicy="no-referrer"
               className={`h-full w-full object-cover ${
                 active && prefs.animations ? 'animate-ken-burns' : ''
@@ -691,28 +879,34 @@ export function App() {
 
       {/* Measured contrast scrims */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-44"
+        className="pointer-events-none absolute inset-x-0 top-0 z-[2] h-44"
         style={{
-          background: 'linear-gradient(to bottom, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0) 100%)',
+          background:
+            prefs.theme === 0
+              ? 'linear-gradient(to bottom, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0) 100%)'
+              : 'linear-gradient(to bottom, rgba(240,245,252,0.52) 0%, rgba(240,245,252,0) 100%)',
         }}
       />
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[66%]"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-[66%]"
         style={{
           background:
-            'linear-gradient(to top, rgba(5,6,10,0.88) 0%, rgba(5,6,10,0.42) 52%, rgba(5,6,10,0) 100%)',
+            prefs.theme === 0
+              ? 'linear-gradient(to top, rgba(5,6,10,0.88) 0%, rgba(5,6,10,0.42) 52%, rgba(5,6,10,0) 100%)'
+              : 'linear-gradient(to top, rgba(226,234,246,0.92) 0%, rgba(226,234,246,0.45) 52%, rgba(226,234,246,0) 100%)',
         }}
       />
 
-      {/* Blurred backdrop that fades in as the grid scrolls up */}
+      {/* Blurred backdrop that fades in as the grid scrolls up (updated via ref + rAF) */}
       <div
-        className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+        ref={scrollBackdropRef}
+        className="pointer-events-none absolute inset-0 z-[3]"
         style={{
-          opacity: scrollFrac,
-          backdropFilter: 'blur(34px) saturate(135%)',
-          WebkitBackdropFilter: 'blur(34px) saturate(135%)',
+          opacity: 0,
+          backdropFilter: 'blur(18px) saturate(130%)',
+          WebkitBackdropFilter: 'blur(18px) saturate(130%)',
           background:
-            prefs.theme === 0 ? 'rgba(8, 10, 18, 0.56)' : 'rgba(240, 244, 250, 0.35)',
+            prefs.theme === 0 ? 'rgba(8, 10, 18, 0.62)' : 'rgba(238, 244, 252, 0.78)',
         }}
       />
 
@@ -832,7 +1026,7 @@ export function App() {
             </div>
 
             {/* Focused dock app label */}
-            <div className="mt-2 h-5 text-center text-[13px] font-medium text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+            <div className="mt-2 h-5 text-center text-[13px] font-medium">
               {focusedLabel && prefs.showLabels ? focusedLabel : ''}
             </div>
           </section>
@@ -841,7 +1035,7 @@ export function App() {
         {/* App Grid — shares exact --edge-content and --tile-gap with Dock tiles */}
         <section aria-label="All apps" className="launcher-edge-content pt-1 pb-20">
           {folderEntries.length === 0 && gridApps.length === 0 ? (
-            <div className="py-12 text-center text-[14px] text-white/75">
+            <div className="theme-muted-text py-12 text-center text-[14px]">
               No more apps. Right-click a dock app to manage it, or unhide apps in Settings.
             </div>
           ) : (
@@ -962,6 +1156,8 @@ export function App() {
           networkStatus={networkStatus}
           onSelectCategory={(cat) => setOverlay({ type: 'settings', category: cat })}
           onUpdatePrefs={updatePrefs}
+          onSelectInput={handleSelectInput}
+          onSwitchToFireTv={handleSwitchToFireTv}
           onCycleSleep={cycleSleepTimer}
           onSleepNow={() => setOverlay({ type: 'sleep' })}
           onResetDock={() => {
@@ -1029,9 +1225,11 @@ export function App() {
 
       {overlay?.type === 'sources' && (
         <SourcesOverlay
+          selectedInput={prefs.selectedInput}
+          onSelectInput={handleSelectInput}
+          onOpenAllPorts={() => setOverlay({ type: 'settings', category: 'Inputs & Ports' })}
           onOpenDisplaySettings={() => setOverlay({ type: 'settings', category: 'Picture' })}
           onOpenSettings={() => setOverlay({ type: 'settings', category: null })}
-          onNotify={showToast}
           onClose={() => setOverlay(null)}
         />
       )}
@@ -1171,7 +1369,7 @@ export function App() {
       {toast && (
         <div
           role="status"
-          className="glass-pill-menu pointer-events-none fixed bottom-7 left-1/2 z-[100] -translate-x-1/2 rounded-full px-5 py-2.5 text-[13px] font-medium text-white"
+          className="glass-pill-menu pointer-events-none fixed bottom-7 left-1/2 z-[100] -translate-x-1/2 rounded-full px-5 py-2.5 text-[13px] font-medium"
         >
           {toast}
         </div>

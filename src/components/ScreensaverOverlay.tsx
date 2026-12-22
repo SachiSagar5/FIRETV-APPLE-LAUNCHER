@@ -40,7 +40,21 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   }, [items, styleMode]);
 
   const [idx, setIdx] = useState(0);
+  const [prevIdx, setPrevIdx] = useState<number | null>(null);
   const [dateText, setDateText] = useState(() => formatDate(new Date()));
+
+  const stepSlide = (delta: number) => {
+    setIdx((i) => {
+      setPrevIdx(i);
+      return (i + delta + slides.length) % slides.length;
+    });
+  };
+
+  useEffect(() => {
+    if (prevIdx === null) return;
+    const t = window.setTimeout(() => setPrevIdx(null), 1500);
+    return () => window.clearTimeout(t);
+  }, [prevIdx]);
 
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -52,7 +66,7 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
   useEffect(() => {
     if (slides.length < 2) return;
     const t = window.setInterval(() => {
-      setIdx((i) => (i + 1) % slides.length);
+      stepSlide(1);
     }, 12_000);
     return () => window.clearInterval(t);
   }, [slides.length]);
@@ -62,13 +76,13 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         e.stopPropagation();
-        setIdx((i) => (i + 1) % slides.length);
+        stepSlide(1);
         return;
       }
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
-        setIdx((i) => (i - 1 + slides.length) % slides.length);
+        stepSlide(-1);
         return;
       }
       e.preventDefault();
@@ -89,18 +103,21 @@ export const ScreensaverOverlay: React.FC<ScreensaverOverlayProps> = ({
       tabIndex={0}
       aria-label="Exit screen saver"
     >
-      {/* Crossfading 4K aerial wallpaper stack */}
+      {/* Crossfading 4K aerial wallpaper stack (only active + previous mounted) */}
       {slides.map((slide, i) => {
         const active = i === idx;
+        const isPrev = i === prevIdx;
+        if (!active && !isPrev) return null;
         return (
           <div
             key={slide.id}
-            className="pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-[1400ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+            className="pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-[1300ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{ opacity: active ? (styleMode === 0 ? 1 : 0.42) : 0 }}
           >
             <img
               src={slide.url}
               alt={slide.title}
+              decoding="async"
               className={`h-full w-full object-cover ${
                 active && styleMode === 0 ? 'animate-ken-burns' : ''
               }`}

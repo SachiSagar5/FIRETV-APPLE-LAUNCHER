@@ -21,7 +21,7 @@ interface AppTileProps {
   enterDelayMs?: number;
 }
 
-export const AppTile: React.FC<AppTileProps> = ({
+const AppTileInner: React.FC<AppTileProps> = ({
   app,
   special,
   inDock = false,
@@ -129,9 +129,9 @@ export const AppTile: React.FC<AppTileProps> = ({
           }
           onKeyDown?.(e);
         }}
-        className={`group relative block w-full aspect-video scroll-mt-24 scroll-mb-12 rounded-[14px] overflow-hidden p-0 border-0 appearance-none transition-[transform,box-shadow,filter] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform focus:outline-none cursor-pointer ${
+        className={`group relative block w-full aspect-video scroll-mt-24 scroll-mb-12 rounded-[14px] overflow-hidden p-0 border-0 appearance-none transition-[transform,box-shadow] duration-[300ms] ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none cursor-pointer ${
           focused
-            ? 'shadow-[0_28px_52px_rgba(0,0,0,0.68),0_8px_18px_rgba(0,0,0,0.38)]'
+            ? 'will-change-transform shadow-[0_28px_52px_rgba(0,0,0,0.68),0_8px_18px_rgba(0,0,0,0.38)]'
             : 'shadow-[0_10px_24px_rgba(0,0,0,0.38)]'
         }`}
         style={{
@@ -171,7 +171,7 @@ export const AppTile: React.FC<AppTileProps> = ({
 
         {/* Dead-centered artwork wrapper with subtle parallax depth shift on focus */}
         <span
-          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-transform duration-[300ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
           style={{
             transform: focused
               ? `translate3d(${(tilt.ry * 0.45).toFixed(2)}px, ${(-tilt.rx * 0.45).toFixed(2)}px, 0) scale(1.04)`
@@ -181,9 +181,9 @@ export const AppTile: React.FC<AppTileProps> = ({
           <AppArtwork app={app} special={special} />
         </span>
 
-        {/* Crisp white focus ring matching APL-Launcher */}
+        {/* Crisp white + live accent focus ring matching tvOS / APL-Launcher */}
         <span
-          className={`pointer-events-none absolute inset-0 z-20 rounded-[14px] border-[2.5px] border-white transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`app-tile-focus-ring pointer-events-none absolute inset-0 z-20 rounded-[14px] transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             focused ? 'opacity-100' : 'opacity-0'
           }`}
         />
@@ -192,7 +192,7 @@ export const AppTile: React.FC<AppTileProps> = ({
       {/* Focused label beneath grid tiles */}
       {!inDock && (
         <div
-          className={`mt-2 h-5 text-center text-[13px] font-medium tracking-[-0.005em] text-white truncate transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] ${
+          className={`mt-2 h-5 text-center text-[13px] font-medium tracking-[-0.005em] truncate transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             focused && showLabels ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0'
           }`}
         >
@@ -202,3 +202,5 @@ export const AppTile: React.FC<AppTileProps> = ({
     </div>
   );
 };
+
+export const AppTile = React.memo(AppTileInner);

@@ -28,6 +28,7 @@ export const DEFAULT_PREFS: LauncherPrefs = {
   dndEnabled: false,
   volume: 70,
   activeProfileId: 'default',
+  selectedInput: 'hdmi-1',
 };
 
 export const DEFAULT_PROFILES: Profile[] = [

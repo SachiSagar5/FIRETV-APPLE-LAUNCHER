@@ -1,6 +1,13 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { IconName, LauncherPrefs, Profile, SettingsCategory } from '../types';
 import { ACCENTS } from '../data/palettes';
+import { getInputPort, TV_INPUT_PORTS } from '../data/inputs';
+import {
+  isNativeAccessibilityEnabled,
+  isNativeFireTv,
+  openNativeAccessibilitySettings,
+  openNativeSettings,
+} from '../utils/firetvBridge';
 import { Icon } from './Icon';
 
 interface SettingsScreenProps {
@@ -12,6 +19,8 @@ interface SettingsScreenProps {
   networkStatus: string;
   onSelectCategory: (cat: SettingsCategory | null) => void;
   onUpdatePrefs: (patch: Partial<LauncherPrefs>) => void;
+  onSelectInput: (portId: string) => void;
+  onSwitchToFireTv: () => void;
   onCycleSleep: () => void;
   onSleepNow: () => void;
   onResetDock: () => void;
@@ -28,6 +37,7 @@ const CATEGORIES: SettingsCategory[] = [
   'Control Center',
   'Appearance',
   'Home Screen',
+  'Inputs & Ports',
   'Remote and Devices',
   'Users and Accounts',
   'Picture',
@@ -46,6 +56,8 @@ function iconForCategory(cat: SettingsCategory | null): IconName {
       return 'palette';
     case 'Home Screen':
       return 'home';
+    case 'Inputs & Ports':
+      return 'hdmi';
     case 'Remote and Devices':
       return 'remote';
     case 'Users and Accounts':
@@ -77,37 +89,53 @@ function playPauseLabel(action: number): string {
 const PillRow: React.FC<{
   label: string;
   value?: string;
+  icon?: IconName;
   chevron?: boolean;
+  active?: boolean;
+  destructive?: boolean;
   onClick?: () => void;
-}> = ({ label, value, chevron = true, onClick }) => (
+}> = ({ label, value, icon, chevron = true, active = false, destructive = false, onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="glass-pill glass-pill-interactive group flex min-h-[48px] w-full items-center justify-between gap-4 rounded-full px-6 py-2.5 text-left text-white transition-all duration-150 cursor-pointer"
+    className={`glass-pill glass-pill-interactive group flex min-h-[48px] w-full items-center justify-between gap-4 rounded-full px-6 py-2.5 text-left transition-all duration-150 cursor-pointer ${
+      active ? 'glass-pill-active' : ''
+    } ${destructive ? 'border-[#FF453A]/45' : ''}`}
   >
-    <span className="text-[15px] font-medium leading-snug">{label}</span>
+    <span className="flex min-w-0 items-center gap-3">
+      {icon && (
+        <Icon
+          name={icon}
+          size={18}
+          className={active ? 'opacity-100' : 'opacity-80 group-hover:opacity-100'}
+        />
+      )}
+      <span className="truncate text-[15px] font-medium leading-snug">{label}</span>
+    </span>
     <span className="flex shrink-0 items-center gap-2.5">
       {value && (
-        <span className="text-[13px] opacity-75 group-hover:opacity-80 group-focus-visible:opacity-80">
+        <span className="text-[13px] opacity-75 group-hover:opacity-95 group-focus-visible:opacity-95">
           {value}
         </span>
       )}
-      {chevron && (
-        <Icon name="chevron-right" size={16} className="opacity-60 group-hover:opacity-80" />
+      {active && <Icon name="check" size={16} />}
+      {!active && chevron && (
+        <Icon name="chevron-right" size={16} className="opacity-60 group-hover:opacity-90" />
       )}
     </span>
   </button>
 );
 
 const SectionLabel: React.FC<{ text: string }> = ({ text }) => (
-  <div className="px-6 pt-4 pb-1 text-[11px] font-semibold tracking-[0.14em] text-white/55 uppercase">
+  <div className="theme-muted-text px-6 pt-4 pb-1 text-[11px] font-semibold tracking-[0.14em] uppercase">
     {text}
   </div>
 );
 
 /**
- * Apple TV-style Settings ported from SettingsActivity.kt:
- * deep blue gradient, large squircle glyph on the left (40%), pill rows on the right (60%).
+ * Apple TV-style Settings with full Dark/Light theme, live Accent swatches,
+ * TV Input/Port picker (HDMI 1-4, VGA, AV, Component, USB, Live TV, Mirror),
+ * Fire TV Home Lock status, and Switch to Fire TV launcher action.
  */
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   category,
@@ -118,6 +146,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   networkStatus,
   onSelectCategory,
   onUpdatePrefs,
+  onSelectInput,
+  onSwitchToFireTv,
   onCycleSleep,
   onSleepNow,
   onResetDock,
@@ -129,62 +159,136 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onNotify,
   onClose,
 }) => {
+  const listRef = useRef<HTMLDivElement>(null);
   const onOff = (v: boolean) => (v ? 'On' : 'Off');
   const title = category ?? 'Settings';
   const caption = category ?? 'TV Launcher';
   const icon = iconForCategory(category);
+  const currentAccent = ACCENTS[prefs.accent % ACCENTS.length];
+  const currentInput = getInputPort(prefs.selectedInput);
+  const nativeFireTv = isNativeFireTv();
+  const a11yEnabled = nativeFireTv ? isNativeAccessibilityEnabled() : false;
+
+  // Auto-focus first pill whenever Settings opens or changes category (remote UX)
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const first = listRef.current?.querySelector<HTMLButtonElement>('button');
+      first?.focus();
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, [category]);
+
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft' && category !== null) {
+      e.preventDefault();
+      onSelectCategory(null);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const buttons = Array.from(
+      listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []
+    );
+    if (buttons.length === 0) return;
+    const active = document.activeElement as HTMLButtonElement | null;
+    const idx = active ? buttons.indexOf(active) : -1;
+    e.preventDefault();
+    const nextIdx =
+      e.key === 'ArrowDown'
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+    buttons[nextIdx]?.focus();
+    buttons[nextIdx]?.scrollIntoView({ block: 'nearest', behavior: prefs.animations ? 'smooth' : 'auto' });
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col text-white animate-overlay-in"
-      style={{
-        background: 'linear-gradient(135deg, #0B2A5B 0%, #0A4D8C 52%, #06203F 100%)',
-      }}
+      role="dialog"
+      aria-label="Settings"
+      data-remote-scope="true"
+      className="settings-surface fixed inset-0 z-50 flex flex-col animate-overlay-in"
     >
       {/* Header */}
-      <div className="relative flex items-center justify-center px-8 pt-6 pb-2">
+      <div className="relative z-10 flex items-center justify-center px-8 pt-6 pb-2">
         <button
           type="button"
           onClick={() => (category ? onSelectCategory(null) : onClose())}
-          className="glass-pill glass-pill-interactive absolute left-8 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-medium text-white cursor-pointer"
+          className="glass-pill glass-pill-interactive absolute left-8 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-medium cursor-pointer"
         >
           <span>{category ? 'Back' : 'Home'}</span>
         </button>
-        <h2 className="font-display text-[26px] font-bold tracking-tight drop-shadow">
+        <h2 className="font-display text-[26px] font-bold tracking-tight drop-shadow-sm">
           {title}
         </h2>
         <button
           type="button"
           aria-label="Close settings"
           onClick={onClose}
-          className="glass-pill glass-circle-interactive absolute right-8 flex h-9 w-9 items-center justify-center rounded-full text-white cursor-pointer"
+          className="glass-pill glass-circle-interactive absolute right-8 flex h-9 w-9 items-center justify-center rounded-full cursor-pointer"
         >
           <Icon name="close" size={17} />
         </button>
       </div>
 
       {/* 40 / 60 Split */}
-      <div className="flex flex-1 overflow-hidden px-8 md:px-14 pt-6 pb-8 gap-8">
+      <div className="relative z-10 flex flex-1 overflow-hidden px-8 md:px-14 pt-6 pb-8 gap-8">
         {/* Left: huge squircle icon + caption */}
         <div className="hidden md:flex w-[38%] flex-col items-center justify-center">
-          <div
-            className="flex h-48 w-48 items-center justify-center rounded-[36px] shadow-[0_24px_60px_rgba(0,0,0,0.45)]"
-            style={{
-              background: 'linear-gradient(135deg, #8E8E96 0%, #5A5A62 100%)',
-            }}
-          >
-            <Icon name={icon} size={102} color="rgba(245,247,252,0.95)" />
+          <div className="settings-icon-badge flex h-48 w-48 items-center justify-center rounded-[36px] transition-all duration-300">
+            <Icon name={icon} size={102} color="rgba(255,255,255,0.96)" />
           </div>
-          <p className="mt-5 text-[14px] font-medium text-white/75">{caption}</p>
+          <p className="theme-muted-text mt-5 text-[14px] font-medium">{caption}</p>
+          {category === 'Appearance' && (
+            <div className="mt-3 flex items-center gap-2 text-[12px] font-medium opacity-80">
+              <span
+                className="inline-block h-3 w-3 rounded-full ring-2 ring-white/50"
+                style={{ backgroundColor: currentAccent.color }}
+              />
+              <span>
+                {prefs.theme === 0 ? 'Dark' : 'Light'} · {currentAccent.name}
+              </span>
+            </div>
+          )}
+          {category === 'Inputs & Ports' && (
+            <p className="mt-2 text-[12.5px] font-medium opacity-80">
+              Active: {currentInput.label}
+            </p>
+          )}
         </div>
 
         {/* Right: scrolling pill list */}
-        <div className="no-scrollbar flex-1 overflow-y-auto px-2 py-2">
+        <div
+          ref={listRef}
+          onKeyDown={handleListKeyDown}
+          className="no-scrollbar flex-1 overflow-y-auto px-2 py-2"
+        >
           <div className="mx-auto flex max-w-2xl flex-col gap-2.5 pb-10">
-            {category === null &&
-              CATEGORIES.map((cat) => (
-                <PillRow key={cat} label={cat} onClick={() => onSelectCategory(cat)} />
-              ))}
+            {category === null && (
+              <>
+                {CATEGORIES.map((cat) => (
+                  <PillRow
+                    key={cat}
+                    label={cat}
+                    icon={iconForCategory(cat)}
+                    value={
+                      cat === 'Appearance'
+                        ? `${prefs.theme === 0 ? 'Dark' : 'Light'} · ${currentAccent.name}`
+                        : cat === 'Inputs & Ports'
+                        ? currentInput.label
+                        : undefined
+                    }
+                    onClick={() => onSelectCategory(cat)}
+                  />
+                ))}
+                <SectionLabel text="System" />
+                <PillRow
+                  label="Switch to Fire TV"
+                  value="Default launcher"
+                  icon="exit"
+                  chevron
+                  onClick={onSwitchToFireTv}
+                />
+              </>
+            )}
 
             {category === 'Control Center' && (
               <>
@@ -206,7 +310,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <PillRow label="Sleep Now" chevron={false} onClick={onSleepNow} />
                 <SectionLabel text="Note" />
                 <PillRow
-                  label="Press C or Space inside the launcher to open Control Center, and Escape to close overlays."
+                  label="Press C, Space, or Remote Play/Pause to open your chosen action, and Back/Escape to close overlays."
                   chevron={false}
                 />
               </>
@@ -214,18 +318,72 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
             {category === 'Appearance' && (
               <>
-                <PillRow
-                  label="Theme"
-                  value={prefs.theme === 0 ? 'Dark' : 'Light'}
-                  onClick={() => onUpdatePrefs({ theme: prefs.theme === 0 ? 1 : 0 })}
-                />
-                <PillRow
-                  label="Accent Colour"
-                  value={ACCENTS[prefs.accent % ACCENTS.length].name}
-                  onClick={() =>
-                    onUpdatePrefs({ accent: (prefs.accent + 1) % ACCENTS.length })
-                  }
-                />
+                <SectionLabel text="Theme" />
+                <div className="grid grid-cols-2 gap-3 px-1">
+                  {[
+                    { idx: 0 as const, label: 'Dark Theme', icon: 'moon' as const },
+                    { idx: 1 as const, label: 'Light Theme', icon: 'sparkles' as const },
+                  ].map((t) => {
+                    const active = prefs.theme === t.idx;
+                    return (
+                      <button
+                        key={t.label}
+                        type="button"
+                        onClick={() => {
+                          onUpdatePrefs({ theme: t.idx });
+                          onNotify(`Switched to ${t.label}`);
+                        }}
+                        className={`glass-pill glass-pill-interactive flex min-h-[50px] items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-[14.5px] font-semibold transition-all duration-200 cursor-pointer ${
+                          active ? 'glass-pill-active' : ''
+                        }`}
+                      >
+                        <Icon name={t.icon} size={17} />
+                        <span>{t.label}</span>
+                        {active && <Icon name="check" size={16} />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <SectionLabel text="Accent Colour" />
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 px-1">
+                  {ACCENTS.map((acc, idx) => {
+                    const active = prefs.accent % ACCENTS.length === idx;
+                    return (
+                      <button
+                        key={acc.name}
+                        type="button"
+                        aria-label={`Accent ${acc.name}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          onUpdatePrefs({ accent: idx });
+                          onNotify(`Accent set to ${acc.name}`);
+                        }}
+                        className={`glass-pill flex flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-3 text-[12px] font-semibold transition-all duration-200 hover:scale-[1.06] focus-visible:scale-[1.06] focus:outline-none cursor-pointer ${
+                          active ? 'ring-2 ring-white shadow-lg scale-[1.04]' : 'opacity-85 hover:opacity-100'
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: acc.color,
+                                color: '#FFFFFF',
+                                borderColor: '#FFFFFF',
+                                boxShadow: `0 10px 26px ${acc.color}66`,
+                              }
+                            : undefined
+                        }
+                      >
+                        <span
+                          className="h-6 w-6 rounded-full ring-2 ring-white/60 shadow-sm"
+                          style={{ backgroundColor: acc.color }}
+                        />
+                        <span>{acc.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <SectionLabel text="Motion & Sound" />
                 <PillRow
                   label="Animations"
                   value={onOff(prefs.animations)}
@@ -299,6 +457,40 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     onUpdatePrefs({ redirectEnabled: !prefs.redirectEnabled })
                   }
                 />
+                <PillRow
+                  label="Switch to Fire TV"
+                  value="Exit to default launcher"
+                  icon="exit"
+                  onClick={onSwitchToFireTv}
+                />
+              </>
+            )}
+
+            {category === 'Inputs & Ports' && (
+              <>
+                {(['HDMI', 'Analog & PC', 'Media & Wireless'] as const).map((group) => (
+                  <React.Fragment key={group}>
+                    <SectionLabel text={group} />
+                    {TV_INPUT_PORTS.filter((p) => p.group === group).map((port) => {
+                      const active = prefs.selectedInput === port.id;
+                      return (
+                        <PillRow
+                          key={port.id}
+                          label={port.label}
+                          value={active ? 'Active' : port.description}
+                          icon={port.icon}
+                          active={active}
+                          onClick={() => onSelectInput(port.id)}
+                        />
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+                <SectionLabel text="Hardware Note" />
+                <PillRow
+                  label="On Fire TV Edition / Android TVs with built-in HDMI/VGA/AV ports, selecting an input switches directly via TV Input Manager."
+                  chevron={false}
+                />
               </>
             )}
 
@@ -307,34 +499,69 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <PillRow
                   label="Stay on Launcher (Home Button Lock)"
                   value={prefs.redirectEnabled ? 'On' : 'Off'}
+                  active={prefs.redirectEnabled}
                   onClick={() => {
                     const next = !prefs.redirectEnabled;
                     onUpdatePrefs({ redirectEnabled: next });
                     onNotify(
                       next
-                        ? 'Remote Home & Back now keep you on TV Launcher'
+                        ? 'Remote Home button is locked to TV Launcher'
                         : 'Remote Home button lock turned off'
                     );
                   }}
                 />
                 <PillRow
-                  label="Remote Home Press"
-                  value="Single: Home · Double: App Switcher"
+                  label="Home Redirect Accessibility Service"
+                  value={
+                    nativeFireTv
+                      ? a11yEnabled
+                        ? 'Active'
+                        : 'Enable in Settings'
+                      : 'Fire TV APK only'
+                  }
+                  icon="accessibility"
+                  onClick={() => {
+                    if (nativeFireTv) {
+                      openNativeAccessibilitySettings();
+                    } else {
+                      onNotify('Install the Fire TV APK and enable Accessibility → TV Launcher Home Redirect');
+                    }
+                  }}
+                />
+                <PillRow
+                  label="Switch to Fire TV"
+                  value="Use default Fire TV home"
+                  icon="exit"
+                  onClick={onSwitchToFireTv}
+                />
+                <SectionLabel text="Remote Key Mapping" />
+                <PillRow
+                  label="D-Pad / OK / Enter"
+                  value="Navigate & open"
                   chevron={false}
                 />
                 <PillRow
-                  label="Keyboard Shortcuts"
-                  value="Arrows · Home · M menu · / search"
+                  label="Home Press"
+                  value="Single: Home · Double: Switcher"
+                  chevron={false}
+                />
+                <PillRow
+                  label="Back / Menu / Play-Pause"
+                  value="Back · Menu · Control Center"
+                  chevron={false}
+                />
+                <PillRow
+                  label="Rewind / Fast Forward / Search"
+                  value="Seek/Slide · App Search"
                   chevron={false}
                 />
                 <PillRow
                   label="Bluetooth Remotes & Devices"
-                  onClick={() => onNotify('Manage Bluetooth devices in your system settings')}
-                />
-                <SectionLabel text="Fire TV Device Note" />
-                <PillRow
-                  label="In a browser/WebView, Home and Back are trapped to keep you inside TV Launcher. On Fire OS hardware, also enable Accessibility → TV Launcher Home Button."
-                  chevron={false}
+                  onClick={() => {
+                    if (!openNativeSettings('bluetooth')) {
+                      onNotify('Manage Bluetooth devices in your system settings');
+                    }
+                  }}
                 />
               </>
             )}
@@ -346,10 +573,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     key={p.id}
                     label={p.name}
                     value={p.id === prefs.activeProfileId ? 'Active' : 'Switch'}
+                    active={p.id === prefs.activeProfileId}
                     onClick={() => onSwitchProfile(p)}
                   />
                 ))}
-                <PillRow label="Add Profile" onClick={onAddProfile} />
+                <PillRow label="Add Profile" icon="plus" onClick={onAddProfile} />
                 <SectionLabel text="Note" />
                 <PillRow
                   label="Each profile keeps its own Dock and hidden apps."
@@ -366,13 +594,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   chevron={false}
                 />
                 <PillRow
-                  label="TV Inputs / Sources"
-                  onClick={() => onNotify('No HDMI input screen available in browser')}
+                  label="TV Inputs & Ports (HDMI, VGA, AV…)"
+                  value={currentInput.label}
+                  icon="hdmi"
+                  onClick={() => onSelectCategory('Inputs & Ports')}
                 />
-                <SectionLabel text="Note" />
                 <PillRow
-                  label="Picture controls live in your display or TV hardware settings."
-                  chevron={false}
+                  label="System Display Settings"
+                  onClick={() => {
+                    if (!openNativeSettings('display')) {
+                      onNotify('Picture controls live in your display or TV hardware settings');
+                    }
+                  }}
                 />
               </>
             )}
@@ -381,7 +614,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <>
                 <PillRow
                   label="Bluetooth Controllers"
-                  onClick={() => onNotify('Pair controllers through your device Bluetooth settings')}
+                  onClick={() => {
+                    if (!openNativeSettings('bluetooth')) {
+                      onNotify('Pair controllers through your device Bluetooth settings');
+                    }
+                  }}
                 />
                 <PillRow
                   label="Installed Games & Apps"
@@ -410,6 +647,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     onUpdatePrefs({ volume: prefs.volume >= 100 ? 0 : Math.min(100, prefs.volume + 25) })
                   }
                 />
+                <PillRow
+                  label="System Sound Settings"
+                  onClick={() => {
+                    if (!openNativeSettings('sound')) {
+                      onNotify('Open your device sound settings to adjust audio output');
+                    }
+                  }}
+                />
               </>
             )}
 
@@ -417,7 +662,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <>
                 <PillRow
                   label="Style"
-                  value={prefs.screensaverStyle === 0 ? 'Aerial Clips' : 'Clock'}
+                  value={prefs.screensaverStyle === 0 ? '4K Aerial' : 'Minimal Clock'}
                   onClick={() =>
                     onUpdatePrefs({
                       screensaverStyle: prefs.screensaverStyle === 0 ? 1 : 0,
@@ -458,18 +703,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <PillRow label="Network Status" value={networkStatus} chevron={false} />
                 <PillRow
                   label="Wi-Fi Settings"
-                  onClick={() => onNotify('Manage Wi-Fi connections in your device settings')}
+                  onClick={() => {
+                    if (!openNativeSettings('wifi')) {
+                      onNotify('Manage Wi-Fi connections in your device settings');
+                    }
+                  }}
                 />
                 <PillRow
                   label="Bluetooth"
-                  onClick={() => onNotify('Manage Bluetooth devices in your device settings')}
+                  onClick={() => {
+                    if (!openNativeSettings('bluetooth')) {
+                      onNotify('Manage Bluetooth devices in your device settings');
+                    }
+                  }}
                 />
               </>
             )}
 
             {category === 'About' && (
               <>
-                <PillRow label="TV Launcher" value="Version 2.1 (Web)" chevron={false} />
+                <PillRow label="TV Launcher" value="Version 2.2 (Fire TV)" chevron={false} />
                 <PillRow
                   label="Featured Content"
                   value="Open movies (CC-BY) + optional TMDB"

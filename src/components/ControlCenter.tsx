@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { LauncherPrefs, Profile } from '../types';
+import { getInputPort } from '../data/inputs';
 import { Icon } from './Icon';
 
 interface ControlCenterProps {
@@ -18,7 +19,9 @@ interface ControlCenterProps {
   onOpenSwitcher: () => void;
   onOpenScreensaver: () => void;
   onOpenSettings: () => void;
-  onOpenSettingsCategory: (category: 'Connection' | 'Gaming' | 'Remote and Devices') => void;
+  onOpenSettingsCategory: (
+    category: 'Connection' | 'Gaming' | 'Remote and Devices' | 'Inputs & Ports'
+  ) => void;
   onOpenSearch: () => void;
 }
 
@@ -37,7 +40,7 @@ const CcPill: React.FC<PillProps> = ({ icon, label, sub, tall, active, onClick }
     onClick={onClick}
     className={`glass-pill glass-pill-interactive flex w-full items-center gap-3 rounded-full px-4 text-left transition-all duration-200 cursor-pointer ${
       tall ? 'py-3.5' : 'py-2.5'
-    } ${active ? 'bg-white/90 text-[#111116]' : 'text-white'}`}
+    } ${active ? 'glass-pill-active' : ''}`}
   >
     <span className="flex h-6 w-6 shrink-0 items-center justify-center">
       <Icon name={icon} size={20} />
@@ -70,7 +73,36 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onOpenSettingsCategory,
   onOpenSearch,
 }) => {
+  const panelRef = useRef<HTMLElement>(null);
   const initial = (profile.name.trim()[0] || 'S').toUpperCase();
+  const activeInput = getInputPort(prefs.selectedInput);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const first = panelRef.current?.querySelector<HTMLButtonElement>('button');
+      first?.focus();
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'INPUT' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      return; // let native range slider adjust value
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') {
+      return;
+    }
+    const items = Array.from(
+      panelRef.current?.querySelectorAll<HTMLElement>('button, input[type="range"]') ?? []
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(target);
+    e.preventDefault();
+    const delta = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+    const nextIdx = (idx + delta + items.length) % items.length;
+    items[nextIdx]?.focus();
+  };
 
   return (
     <div
@@ -78,9 +110,12 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
       onClick={onClose}
     >
       <aside
+        ref={panelRef}
         role="dialog"
         aria-label="Control Center"
-        className="glass-dark no-scrollbar animate-panel-in m-5 flex h-[calc(100vh-40px)] w-[308px] max-w-[90vw] flex-col gap-2.5 overflow-y-auto rounded-[22px] p-5 text-white"
+        data-remote-scope="true"
+        onKeyDown={handleKeyDown}
+        className="glass-dark no-scrollbar animate-panel-in m-5 flex h-[calc(100vh-40px)] w-[308px] max-w-[90vw] flex-col gap-2.5 overflow-y-auto rounded-[22px] p-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header: Time + Profile Avatar */}
@@ -115,6 +150,12 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
           onClick={onToggleDnd}
         />
         <CcPill
+          icon="hdmi"
+          label="Input Port"
+          sub={activeInput.label}
+          onClick={() => onOpenSettingsCategory('Inputs & Ports')}
+        />
+        <CcPill
           icon="audio"
           label="Audio"
           sub="Bluetooth & Output"
@@ -142,7 +183,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
               aria-label={item.label}
               title={item.label}
               onClick={item.action}
-              className="glass-pill glass-circle-interactive flex h-13 w-13 items-center justify-center rounded-full text-white transition-all duration-200 cursor-pointer"
+              className="glass-pill glass-circle-interactive flex h-13 w-13 items-center justify-center rounded-full transition-all duration-200 cursor-pointer"
             >
               <Icon name={item.icon} size={22} />
             </button>
@@ -151,17 +192,18 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
 
         {/* Volume Slider */}
         <div className="mt-1 px-1">
-          <div className="mb-2 flex items-center justify-between text-[13px] font-medium text-white/80">
+          <div className="theme-muted-text mb-2 flex items-center justify-between text-[13px] font-medium">
             <span className="flex items-center gap-2">
               <Icon name={prefs.volume === 0 ? 'volume-mute' : 'volume'} size={15} />
               Volume
             </span>
-            <span className="tabular-nums text-[12px] text-white/70">{prefs.volume}%</span>
+            <span className="tabular-nums text-[12px]">{prefs.volume}%</span>
           </div>
           <input
             type="range"
             min={0}
             max={100}
+            step={5}
             value={prefs.volume}
             aria-label="Media volume"
             onChange={(e) => onVolumeChange(Number(e.target.value))}
@@ -179,7 +221,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
             type="button"
             aria-label="Search"
             onClick={onOpenSearch}
-            className="glass-pill glass-circle-interactive flex h-13 w-13 items-center justify-center rounded-full text-white transition-all duration-200 cursor-pointer"
+            className="glass-pill glass-circle-interactive flex h-13 w-13 items-center justify-center rounded-full transition-all duration-200 cursor-pointer"
           >
             <Icon name="search" size={22} />
           </button>

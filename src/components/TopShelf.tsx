@@ -72,6 +72,9 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 onMoveDown();
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                document.getElementById('nav-search')?.focus();
               }
             }}
             className="flex items-center gap-2.5 rounded-full px-7 py-2.5 text-[14.5px] font-semibold transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none cursor-pointer shadow-[0_12px_30px_rgba(0,0,0,0.4)] whitespace-nowrap shrink-0"
@@ -98,8 +101,9 @@ export const TopShelfContent: React.FC<TopShelfProps> = ({
                       aria-selected={active}
                       aria-label={`Show ${f.title}`}
                       onClick={() => onSelectIndex(i)}
+                      style={active ? { backgroundColor: accentColor } : undefined}
                       className={`h-1.5 rounded-full transition-all duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
-                        active ? 'w-7 bg-white shadow-[0_0_10px_rgba(255,255,255,0.55)]' : 'w-1.5 bg-white/38 hover:bg-white/75'
+                        active ? 'w-7 shadow-[0_0_12px_var(--accent-glow)]' : 'w-1.5 bg-white/38 hover:bg-white/75'
                       }`}
                     />
                   );

@@ -32,7 +32,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         id="nav-search"
         aria-label="Search apps"
         onClick={onSearch}
-        className="pointer-events-auto glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full text-white transition-all duration-200 cursor-pointer shrink-0"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            document.getElementById('nav-clock-pill')?.focus();
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            document.getElementById('hero-play-btn')?.focus() ??
+              document.getElementById('dock-tile-0')?.focus();
+          }
+        }}
+        className="pointer-events-auto glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full transition-all duration-200 cursor-pointer shrink-0"
       >
         <Icon name="search" size={19} />
       </button>
@@ -46,21 +56,38 @@ export const TopBar: React.FC<TopBarProps> = ({
           e.preventDefault();
           onSwitchProfile();
         }}
-        className="pointer-events-auto glass-dark flex items-center gap-3 rounded-full py-1.5 pl-4 pr-1.5 text-white transition-all duration-200 hover:scale-[1.05] focus-visible:scale-[1.05] focus:outline-none cursor-pointer shrink-0"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            document.getElementById('nav-search')?.focus();
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            document.getElementById('hero-play-btn')?.focus() ??
+              document.getElementById('dock-tile-0')?.focus();
+          } else if (e.key === 'm' || e.key === 'M' || e.key === 'ContextMenu') {
+            e.preventDefault();
+            onSwitchProfile();
+          }
+        }}
+        className="pointer-events-auto glass-dark flex items-center gap-3 rounded-full py-1.5 pl-4 pr-1.5 transition-all duration-200 hover:scale-[1.05] focus-visible:scale-[1.05] focus:outline-none cursor-pointer shrink-0"
         onMouseEnter={(e) => {
           e.currentTarget.style.backgroundColor = accentColor;
+          e.currentTarget.style.color = '#FFFFFF';
           e.currentTarget.style.borderColor = 'rgba(255,255,255,0.48)';
         }}
         onMouseLeave={(e) => {
           e.currentTarget.style.backgroundColor = '';
+          e.currentTarget.style.color = '';
           e.currentTarget.style.borderColor = '';
         }}
         onFocus={(e) => {
           e.currentTarget.style.backgroundColor = accentColor;
+          e.currentTarget.style.color = '#FFFFFF';
           e.currentTarget.style.borderColor = 'rgba(255,255,255,0.48)';
         }}
         onBlur={(e) => {
           e.currentTarget.style.backgroundColor = '';
+          e.currentTarget.style.color = '';
           e.currentTarget.style.borderColor = '';
         }}
       >
