@@ -152,8 +152,11 @@ export function App() {
     };
   }, [prefs.tmdbApiKey]);
 
-  // Clock + idle screensaver + sleep timer
+  // Clock + idle screensaver (default 2 min) + sleep timer
   useEffect(() => {
+    const markActive = () => {
+      lastInteractionRef.current = Date.now();
+    };
     const tick = () => {
       setClockText(formatClock(new Date(), prefs.clock24h));
       const now = Date.now();
@@ -164,15 +167,23 @@ export function App() {
       if (
         prefs.screensaverTimeoutMin > 0 &&
         overlay === null &&
-        now - lastInteractionRef.current > prefs.screensaverTimeoutMin * 60_000
+        now - lastInteractionRef.current >= prefs.screensaverTimeoutMin * 60_000
       ) {
         lastInteractionRef.current = now;
         setOverlay({ type: 'screensaver' });
       }
     };
     tick();
-    const id = window.setInterval(tick, 10_000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(tick, 5_000);
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('wheel', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('wheel', markActive);
+      window.removeEventListener('touchstart', markActive);
+    };
   }, [prefs.clock24h, prefs.screensaverTimeoutMin, prefs.sleepAtMillis, overlay, updatePrefs]);
 
   // Online/offline status

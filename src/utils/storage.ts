@@ -21,7 +21,7 @@ export const DEFAULT_PREFS: LauncherPrefs = {
   appsPerRow: 6,
   focusSounds: true,
   screensaverStyle: 0,
-  screensaverTimeoutMin: 0,
+  screensaverTimeoutMin: 2,
   playPauseAction: 1,
   tmdbApiKey: '',
   sleepAtMillis: 0,
@@ -39,9 +39,21 @@ export function loadPrefs(): LauncherPrefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<LauncherPrefs>;
+    const migratedKey = 'tv_launcher_ss2min_migrated_v1';
+    let screensaverTimeoutMin =
+      typeof parsed.screensaverTimeoutMin === 'number'
+        ? parsed.screensaverTimeoutMin
+        : DEFAULT_PREFS.screensaverTimeoutMin;
+    if (!localStorage.getItem(migratedKey)) {
+      localStorage.setItem(migratedKey, '1');
+      if (screensaverTimeoutMin === 0) {
+        screensaverTimeoutMin = 2;
+      }
+    }
     return {
       ...DEFAULT_PREFS,
       ...parsed,
+      screensaverTimeoutMin,
       appsPerRow:
         parsed.appsPerRow === 5 || parsed.appsPerRow === 6 || parsed.appsPerRow === 7
           ? parsed.appsPerRow
