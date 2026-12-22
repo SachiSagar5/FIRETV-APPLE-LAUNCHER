@@ -1,0 +1,1135 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActiveOverlay,
+  ContextMenuState,
+  FeaturedItem,
+  LauncherPrefs,
+  Profile,
+  SettingsCategory,
+  TvApp,
+} from './types';
+import { DEFAULT_APPS, DEFAULT_DOCK_PACKAGES, FEATURED_ITEMS } from './data/catalog';
+import { ACCENTS, AVATAR_COLORS, gradientFor } from './data/palettes';
+import {
+  loadDockPackages,
+  loadFolders,
+  loadHiddenPackages,
+  loadPrefs,
+  loadProfiles,
+  loadRecents,
+  saveDockPackages,
+  saveFolders,
+  saveHiddenPackages,
+  savePrefs,
+  saveProfiles,
+  saveRecents,
+} from './utils/storage';
+import { playFocusSound, playSelectSound } from './utils/sound';
+import { fetchTmdbTrending } from './utils/tmdb';
+import { TopBar } from './components/TopBar';
+import { TopShelfContent } from './components/TopShelf';
+import { AppTile } from './components/AppTile';
+import { ControlCenter } from './components/ControlCenter';
+import { SearchOverlay } from './components/SearchOverlay';
+import { SettingsScreen } from './components/SettingsScreen';
+import { PlayerOverlay } from './components/PlayerOverlay';
+import { ScreensaverOverlay } from './components/ScreensaverOverlay';
+import { FileManagerOverlay } from './components/FileManagerOverlay';
+import {
+  AppInfoModal,
+  AppLaunchOverlay,
+  ContextMenuModal,
+  FolderOverlay,
+  InputModal,
+  ProfilesOverlay,
+  SourcesOverlay,
+  SwitcherOverlay,
+} from './components/Overlays';
+
+type PromptState =
+  | null
+  | { kind: 'new-profile' }
+  | { kind: 'new-folder'; appPkg: string }
+  | { kind: 'tmdb-key' };
+
+function formatClock(date: Date, use24h: boolean): string {
+  const h = date.getHours();
+  const m = date.getMinutes().toString().padStart(2, '0');
+  if (use24h) return `${h.toString().padStart(2, '0')}:${m}`;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m} ${period}`;
+}
+
+export function App() {
+  const [prefs, setPrefs] = useState<LauncherPrefs>(() => loadPrefs());
+  const [profiles, setProfiles] = useState<Profile[]>(() => loadProfiles());
+  const [folders, setFolders] = useState<Record<string, string[]>>(() => loadFolders());
+  const [recents, setRecents] = useState<string[]>(() => loadRecents());
+  const [dockPkgs, setDockPkgs] = useState<string[]>(() =>
+    loadDockPackages(loadPrefs().activeProfileId)
+  );
+  const [hiddenPkgs, setHiddenPkgs] = useState<string[]>(() =>
+    loadHiddenPackages(loadPrefs().activeProfileId)
+  );
+
+  const [featured, setFeatured] = useState<FeaturedItem[]>(FEATURED_ITEMS);
+  const [featuredIndex, setFeaturedIndex] = useState(0);
+  const [featuredDir, setFeaturedDir] = useState<'next' | 'prev'>('next');
+  const [overlay, setOverlay] = useState<ActiveOverlay>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [prompt, setPrompt] = useState<PromptState>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [focusedLabel, setFocusedLabel] = useState<string>('');
+  const [scrollFrac, setScrollFrac] = useState(0);
+  const [clockText, setClockText] = useState(() => formatClock(new Date(), loadPrefs().clock24h));
+  const [online, setOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const lastInteractionRef = useRef<number>(Date.now());
+  const lastMenuRef = useRef<number>(0);
+  const lastHomeRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === prefs.activeProfileId) ?? profiles[0],
+    [profiles, prefs.activeProfileId]
+  );
+
+  const accentColor = ACCENTS[prefs.accent % ACCENTS.length].color;
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  const updatePrefs = useCallback((patch: Partial<LauncherPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePrefs(next);
+      return next;
+    });
+  }, []);
+
+  // Load dock/hidden whenever active profile changes
+  useEffect(() => {
+    setDockPkgs(loadDockPackages(prefs.activeProfileId));
+    setHiddenPkgs(loadHiddenPackages(prefs.activeProfileId));
+  }, [prefs.activeProfileId]);
+
+  // Apply theme & animations classes to <html>
+  useEffect(() => {
+    const html = document.documentElement;
+    if (prefs.theme === 0) {
+      html.classList.add('dark');
+      html.classList.remove('theme-light');
+    } else {
+      html.classList.remove('dark');
+      html.classList.add('theme-light');
+    }
+    html.classList.toggle('no-animations', !prefs.animations);
+  }, [prefs.theme, prefs.animations]);
+
+  // Optional TMDB trending fetch if user sets their own key
+  useEffect(() => {
+    let cancelled = false;
+    if (!prefs.tmdbApiKey.trim()) {
+      setFeatured(FEATURED_ITEMS);
+      return;
+    }
+    fetchTmdbTrending(prefs.tmdbApiKey).then((items) => {
+      if (!cancelled && items.length > 0) {
+        setFeatured([...items, ...FEATURED_ITEMS]);
+        setFeaturedIndex(0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [prefs.tmdbApiKey]);
+
+  // Clock + idle screensaver + sleep timer
+  useEffect(() => {
+    const tick = () => {
+      setClockText(formatClock(new Date(), prefs.clock24h));
+      const now = Date.now();
+      if (prefs.sleepAtMillis > 0 && now >= prefs.sleepAtMillis) {
+        updatePrefs({ sleepAtMillis: 0 });
+        setOverlay({ type: 'sleep' });
+      }
+      if (
+        prefs.screensaverTimeoutMin > 0 &&
+        overlay === null &&
+        now - lastInteractionRef.current > prefs.screensaverTimeoutMin * 60_000
+      ) {
+        lastInteractionRef.current = now;
+        setOverlay({ type: 'screensaver' });
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 10_000);
+    return () => window.clearInterval(id);
+  }, [prefs.clock24h, prefs.screensaverTimeoutMin, prefs.sleepAtMillis, overlay, updatePrefs]);
+
+  // Online/offline status
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+
+  const selectFeaturedIndex = useCallback(
+    (idx: number) => {
+      const len = featured.length;
+      if (len === 0 || idx === featuredIndex) return;
+      const forwardDist = (idx - featuredIndex + len) % len;
+      const backwardDist = (featuredIndex - idx + len) % len;
+      setFeaturedDir(forwardDist <= backwardDist ? 'next' : 'prev');
+      setFeaturedIndex(idx);
+    },
+    [featured.length, featuredIndex]
+  );
+
+  // Auto-advance featured Top Shelf
+  useEffect(() => {
+    if (!prefs.heroAutoAdvance || overlay !== null || featured.length < 2) return;
+    const id = window.setInterval(() => {
+      setFeaturedDir('next');
+      setFeaturedIndex((i) => (i + 1) % featured.length);
+    }, 9000);
+    return () => window.clearInterval(id);
+  }, [prefs.heroAutoAdvance, overlay, featured.length]);
+
+  const returnToLauncherHome = useCallback(() => {
+    setPrompt(null);
+    setContextMenu(null);
+    setOverlay(null);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTo({
+        top: 0,
+        behavior: prefs.animations ? 'smooth' : 'auto',
+      });
+    }
+    window.setTimeout(() => {
+      document.getElementById('dock-tile-0')?.focus();
+    }, 40);
+  }, [prefs.animations]);
+
+  // Keep user on launcher on browser/WebView Back or Home history navigation
+  useEffect(() => {
+    if (!prefs.redirectEnabled) return;
+    try {
+      window.history.pushState({ launcherHome: true }, '', window.location.href);
+    } catch {
+      // ignore restricted history environments
+    }
+
+    const onPopState = () => {
+      try {
+        window.history.pushState({ launcherHome: true }, '', window.location.href);
+      } catch {
+        // ignore
+      }
+      if (prompt) {
+        setPrompt(null);
+      } else if (contextMenu) {
+        setContextMenu(null);
+      } else if (overlay?.type === 'settings' && overlay.category !== null) {
+        setOverlay({ type: 'settings', category: null });
+      } else if (overlay) {
+        setOverlay(null);
+      } else {
+        returnToLauncherHome();
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setClockText(formatClock(new Date(), prefs.clock24h));
+        lastInteractionRef.current = Date.now();
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [prefs.redirectEnabled, prefs.clock24h, overlay, contextMenu, prompt, returnToLauncherHome]);
+
+  // Global capture-phase remote / keyboard handler:
+  // Traps Remote Home (Home / BrowserHome / GoHome / keyCode 3 / 36) & Back (Escape / Backspace / GoBack / keyCode 4)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      lastInteractionRef.current = Date.now();
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
+      const key = e.key;
+      const code = e.keyCode || e.which;
+
+      const isHomeKey =
+        key === 'Home' ||
+        key === 'BrowserHome' ||
+        key === 'GoHome' ||
+        key === 'XF86HomePage' ||
+        code === 3 || // Android KEYCODE_HOME
+        code === 36; // DOM_VK_HOME
+
+      const isBackKey =
+        key === 'Escape' ||
+        key === 'GoBack' ||
+        key === 'BrowserBack' ||
+        key === 'XF86Back' ||
+        code === 4 || // Android KEYCODE_BACK
+        (!inInput && key === 'Backspace');
+
+      // Always keep remote Home inside the launcher when redirectEnabled is true
+      if (isHomeKey && !inInput) {
+        if (!prefs.redirectEnabled) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const now = Date.now();
+        if (now - lastHomeRef.current < 480) {
+          // Double-press Home opens App Switcher
+          setPrompt(null);
+          setContextMenu(null);
+          setOverlay({ type: 'switcher' });
+        } else {
+          returnToLauncherHome();
+        }
+        lastHomeRef.current = now;
+        return;
+      }
+
+      if (isBackKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (prompt) {
+          setPrompt(null);
+          return;
+        }
+        if (contextMenu) {
+          setContextMenu(null);
+          return;
+        }
+        if (overlay?.type === 'settings' && overlay.category !== null) {
+          setOverlay({ type: 'settings', category: null });
+          return;
+        }
+        if (overlay) {
+          setOverlay(null);
+        }
+        return;
+      }
+
+      if (inInput || overlay?.type === 'player' || overlay?.type === 'screensaver') return;
+
+      if (key === '/' && overlay === null) {
+        e.preventDefault();
+        setOverlay({ type: 'search' });
+      } else if ((key === 'c' || key === 'C') && overlay === null) {
+        e.preventDefault();
+        setOverlay({ type: 'control' });
+      } else if (key === 'm' && overlay === null && target === document.body) {
+        const now = Date.now();
+        if (now - lastMenuRef.current < 450) {
+          setOverlay({ type: 'switcher' });
+        } else {
+          setOverlay({ type: 'control' });
+        }
+        lastMenuRef.current = now;
+      }
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [overlay, contextMenu, prompt, prefs.redirectEnabled, returnToLauncherHome]);
+
+  // Visible apps, dock, and grid resolution matching MainActivity.kt
+  const visibleApps = useMemo(
+    () => DEFAULT_APPS.filter((a) => !hiddenPkgs.includes(a.packageName)),
+    [hiddenPkgs]
+  );
+
+  const dockApps = useMemo(() => {
+    const byPkg = new Map(visibleApps.map((a) => [a.packageName, a]));
+    const source = dockPkgs.length > 0 ? dockPkgs : DEFAULT_DOCK_PACKAGES;
+    const pinned = source.map((p) => byPkg.get(p)).filter((a): a is TvApp => Boolean(a));
+    const list = [...pinned];
+    for (const app of visibleApps) {
+      if (list.length >= 5) break;
+      if (!list.includes(app)) list.push(app);
+    }
+    return list.slice(0, 5);
+  }, [visibleApps, dockPkgs]);
+
+  const folderEntries = useMemo(() => Object.entries(folders), [folders]);
+
+  const gridApps = useMemo(() => {
+    const dockSet = new Set(dockApps.map((a) => a.packageName));
+    const folderMembers = new Set(Object.values(folders).flat());
+    return visibleApps.filter(
+      (a) => !dockSet.has(a.packageName) && !folderMembers.has(a.packageName)
+    );
+  }, [visibleApps, dockApps, folders]);
+
+  const sleepLabel = useMemo(() => {
+    if (prefs.sleepAtMillis <= Date.now()) return 'Off';
+    const mins = Math.floor((prefs.sleepAtMillis - Date.now()) / 60_000) + 1;
+    return `${mins} min`;
+  }, [prefs.sleepAtMillis, clockText]);
+
+  const networkStatus = online ? 'Connected' : 'Offline';
+
+  // Actions
+  const handleLaunchApp = useCallback(
+    (app: TvApp) => {
+      playSelectSound(prefs.focusSounds);
+      lastInteractionRef.current = Date.now();
+      setRecents((prev) => {
+        const next = [app.packageName, ...prev.filter((p) => p !== app.packageName)].slice(0, 18);
+        saveRecents(next);
+        return next;
+      });
+      if (app.id === 'files') {
+        setOverlay({ type: 'file-manager' });
+        return;
+      }
+      setOverlay({ type: 'app-launch', app });
+    },
+    [prefs.focusSounds]
+  );
+
+  const cycleSleepTimer = useCallback(() => {
+    const remaining = prefs.sleepAtMillis - Date.now();
+    const nextMin =
+      remaining <= 0 ? 15 : remaining <= 16 * 60_000 ? 30 : remaining <= 31 * 60_000 ? 60 : 0;
+    updatePrefs({
+      sleepAtMillis: nextMin === 0 ? 0 : Date.now() + nextMin * 60_000,
+    });
+    showToast(nextMin === 0 ? 'Sleep timer off' : `Sleeping in ${nextMin} minutes`);
+  }, [prefs.sleepAtMillis, updatePrefs, showToast]);
+
+  const addToDock = (pkg: string, label: string) => {
+    const current = dockApps.map((a) => a.packageName);
+    const next = [...current.filter((p) => p !== pkg)];
+    if (next.length >= 5) next.shift();
+    next.push(pkg);
+    setDockPkgs(next);
+    saveDockPackages(prefs.activeProfileId, next);
+    showToast(`${label} added to Dock`);
+  };
+
+  const removeFromDock = (pkg: string) => {
+    const next = dockApps.map((a) => a.packageName).filter((p) => p !== pkg);
+    setDockPkgs(next);
+    saveDockPackages(prefs.activeProfileId, next);
+  };
+
+  const moveInDock = (pkg: string, delta: number) => {
+    const list = dockApps.map((a) => a.packageName);
+    const i = list.indexOf(pkg);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    setDockPkgs(list);
+    saveDockPackages(prefs.activeProfileId, list);
+  };
+
+  const folderOf = (pkg: string): string | null => {
+    for (const [name, list] of Object.entries(folders)) {
+      if (list.includes(pkg)) return name;
+    }
+    return null;
+  };
+
+  const addAppToFolder = (folderName: string, pkg: string) => {
+    const next: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(folders)) {
+      const filtered = v.filter((p) => p !== pkg);
+      if (filtered.length > 0) next[k] = filtered;
+    }
+    next[folderName] = [...(next[folderName] ?? []), pkg];
+    setFolders(next);
+    saveFolders(next);
+  };
+
+  const removeAppFromFolder = (pkg: string) => {
+    const next: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(folders)) {
+      const filtered = v.filter((p) => p !== pkg);
+      if (filtered.length > 0) next[k] = filtered;
+    }
+    setFolders(next);
+    saveFolders(next);
+  };
+
+  const openAppMenu = (app: TvApp, inDock: boolean) => {
+    const inFolder = folderOf(app.packageName);
+    const items: ContextMenuState['items'] = [
+      { label: 'Open', icon: 'play', onSelect: () => handleLaunchApp(app) },
+      inDock
+        ? { label: 'Remove from Dock', icon: 'close', onSelect: () => removeFromDock(app.packageName) }
+        : { label: 'Add to Dock', icon: 'plus', onSelect: () => addToDock(app.packageName, app.label) },
+    ];
+    if (inDock) {
+      items.push(
+        { label: 'Move Left in Dock', icon: 'chevron-left', onSelect: () => moveInDock(app.packageName, -1) },
+        { label: 'Move Right in Dock', icon: 'chevron-right', onSelect: () => moveInDock(app.packageName, 1) }
+      );
+    }
+    if (inFolder) {
+      items.push({
+        label: `Remove from Folder (${inFolder})`,
+        icon: 'folder',
+        onSelect: () => removeAppFromFolder(app.packageName),
+      });
+    } else {
+      items.push({
+        label: 'Add to Folder…',
+        icon: 'folder',
+        onSelect: () => {
+          const names = Object.keys(folders);
+          setContextMenu({
+            title: `Add ${app.label} to folder`,
+            items: [
+              ...names.map((name) => ({
+                label: name,
+                icon: 'folder' as const,
+                onSelect: () => addAppToFolder(name, app.packageName),
+              })),
+              {
+                label: 'New Folder…',
+                icon: 'plus' as const,
+                onSelect: () => setPrompt({ kind: 'new-folder', appPkg: app.packageName }),
+              },
+            ],
+          });
+        },
+      });
+    }
+    items.push(
+      {
+        label: 'Hide App',
+        icon: 'close',
+        onSelect: () => {
+          const next = [...new Set([...hiddenPkgs, app.packageName])];
+          setHiddenPkgs(next);
+          saveHiddenPackages(prefs.activeProfileId, next);
+          showToast(`${app.label} hidden. Unhide in Settings → Home Screen.`);
+        },
+      },
+      { label: 'App Info', icon: 'info', onSelect: () => setOverlay({ type: 'app-info', app }) }
+    );
+    setContextMenu({ title: app.label, items });
+  };
+
+  const openFolderMenu = (name: string) => {
+    setContextMenu({
+      title: name,
+      items: [
+        { label: 'Open Folder', icon: 'folder', onSelect: () => setOverlay({ type: 'folder', name }) },
+        {
+          label: 'Delete Folder (apps return to grid)',
+          icon: 'warning',
+          onSelect: () => {
+            const next = { ...folders };
+            delete next[name];
+            setFolders(next);
+            saveFolders(next);
+          },
+        },
+      ],
+    });
+  };
+
+  const scrollHome = (toTop: boolean) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    if (toTop) {
+      scroller.scrollTo({ top: 0, behavior: prefs.animations ? 'smooth' : 'auto' });
+    }
+  };
+
+  // Gently scroll a tile into view ONLY when navigating with keyboard/remote and it is clipped
+  const ensureTileVisible = (el?: HTMLElement) => {
+    const scroller = scrollRef.current;
+    if (!scroller || !el) return;
+    const sRect = scroller.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const topMargin = 88;
+    const bottomMargin = 28;
+    if (eRect.top < sRect.top + topMargin || eRect.bottom > sRect.bottom - bottomMargin) {
+      el.scrollIntoView({
+        behavior: prefs.animations ? 'smooth' : 'auto',
+        block: 'nearest',
+      });
+    }
+  };
+
+  const handleScroll = () => {
+    const scroller = scrollRef.current;
+    const dock = dockRef.current;
+    if (!scroller || !dock || dock.offsetTop <= 0) return;
+    const frac = Math.max(0, Math.min(1, scroller.scrollTop / dock.offsetTop));
+    setScrollFrac(frac);
+  };
+
+  const currentFeatured = featured[featuredIndex] ?? featured[0];
+  const gridColsClass =
+    prefs.appsPerRow === 5
+      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+      : prefs.appsPerRow === 7
+      ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7'
+      : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6';
+
+  const recentApps = useMemo(
+    () =>
+      recents
+        .map((pkg) => DEFAULT_APPS.find((a) => a.packageName === pkg))
+        .filter((a): a is TvApp => Boolean(a)),
+    [recents]
+  );
+
+  return (
+    <div
+      className="relative h-screen w-screen overflow-hidden bg-[#05060A] text-white"
+      onMouseMove={() => {
+        lastInteractionRef.current = Date.now();
+      }}
+    >
+      {/* Full-screen directional crossfading Top Shelf Backdrop */}
+      {featured.map((item, i) => {
+        const active = i === featuredIndex;
+        const driftSign = featuredDir === 'next' ? 1 : -1;
+        return (
+          <div
+            key={item.id}
+            className="pointer-events-none absolute inset-0 overflow-hidden will-change-[transform,opacity]"
+            style={{
+              opacity: active ? 1 : 0,
+              transform: active
+                ? 'translate3d(0, 0, 0) scale(1)'
+                : `translate3d(${driftSign * 2.8}%, 0, 0) scale(1.045)`,
+              transition: prefs.animations
+                ? 'opacity 720ms cubic-bezier(0.22, 1, 0.36, 1), transform 880ms cubic-bezier(0.22, 1, 0.36, 1)'
+                : 'none',
+            }}
+          >
+            <img
+              src={item.posterUrl}
+              alt={item.title}
+              referrerPolicy="no-referrer"
+              className={`h-full w-full object-cover ${
+                active && prefs.animations ? 'animate-ken-burns' : ''
+              }`}
+            />
+          </div>
+        );
+      })}
+
+      {/* Measured contrast scrims */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 h-44"
+        style={{
+          background: 'linear-gradient(to bottom, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0) 100%)',
+        }}
+      />
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[66%]"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(5,6,10,0.88) 0%, rgba(5,6,10,0.42) 52%, rgba(5,6,10,0) 100%)',
+        }}
+      />
+
+      {/* Blurred backdrop that fades in as the grid scrolls up */}
+      <div
+        className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+        style={{
+          opacity: scrollFrac,
+          backdropFilter: 'blur(34px) saturate(135%)',
+          WebkitBackdropFilter: 'blur(34px) saturate(135%)',
+          background:
+            prefs.theme === 0 ? 'rgba(8, 10, 18, 0.56)' : 'rgba(240, 244, 250, 0.35)',
+        }}
+      />
+
+      {/* Top Bar */}
+      <TopBar
+        clockText={clockText}
+        profile={activeProfile}
+        accentColor={accentColor}
+        onSearch={() => {
+          playSelectSound(prefs.focusSounds);
+          setOverlay({ type: 'search' });
+        }}
+        onControlCenter={() => {
+          playSelectSound(prefs.focusSounds);
+          setOverlay({ type: 'control' });
+        }}
+        onSwitchProfile={() => setOverlay({ type: 'profiles' })}
+      />
+
+      {/* Scrolling Main Home Content — aligned to single APL-Launcher spacing grid */}
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="no-scrollbar overscroll-contain relative z-10 h-full w-full overflow-y-auto"
+      >
+        {/* First-screen hero + Liquid Glass dock, leaving Row 1 peeking cleanly at bottom */}
+        <div className="flex min-h-[90vh] flex-col justify-end">
+          <TopShelfContent
+            items={featured}
+            activeIndex={featuredIndex}
+            slideDirection={featuredDir}
+            accentColor={accentColor}
+            animations={prefs.animations}
+            onSelectIndex={(idx) => {
+              playFocusSound(prefs.focusSounds);
+              selectFeaturedIndex(idx);
+            }}
+            onPlay={() => {
+              playSelectSound(prefs.focusSounds);
+              if (currentFeatured) setOverlay({ type: 'player', item: currentFeatured });
+            }}
+            onMoveDown={() => {
+              document.getElementById('dock-tile-0')?.focus();
+            }}
+          />
+
+          {/* Liquid Glass Dock */}
+          <section ref={dockRef} aria-label="Dock" className="launcher-edge-outer pt-1.5">
+            <div className="glass-dock launcher-dock-pad rounded-[26px]">
+              <div className="launcher-tile-gap grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+                {dockApps.map((app, idx) => (
+                  <AppTile
+                    key={app.id}
+                    tileId={`dock-tile-${idx}`}
+                    app={app}
+                    inDock
+                    showLabels={prefs.showLabels}
+                    onFocus={(label, viaKeyboard) => {
+                      playFocusSound(prefs.focusSounds);
+                      setFocusedLabel(label);
+                      if (viaKeyboard) scrollHome(true);
+                    }}
+                    onClick={() => handleLaunchApp(app)}
+                    onContextMenu={() => openAppMenu(app, true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        document.getElementById('hero-play-btn')?.focus();
+                      } else if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        document.getElementById(`grid-tile-${idx}`)?.focus() ??
+                          document.getElementById('grid-tile-0')?.focus();
+                      } else if (e.key === 'ArrowLeft' && idx > 0) {
+                        e.preventDefault();
+                        document.getElementById(`dock-tile-${idx - 1}`)?.focus();
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        document.getElementById(`dock-tile-${idx + 1}`)?.focus();
+                      }
+                    }}
+                  />
+                ))}
+
+                {/* Settings tile pinned last in Dock */}
+                <AppTile
+                  tileId={`dock-tile-${dockApps.length}`}
+                  special={{
+                    label: 'Settings',
+                    icon: 'gear',
+                    colors: ['#50505A', '#32323A', '#1E1E24'],
+                  }}
+                  inDock
+                  showLabels={prefs.showLabels}
+                  onFocus={(label, viaKeyboard) => {
+                    playFocusSound(prefs.focusSounds);
+                    setFocusedLabel(label);
+                    if (viaKeyboard) scrollHome(true);
+                  }}
+                  onClick={() => {
+                    playSelectSound(prefs.focusSounds);
+                    setOverlay({ type: 'settings', category: null });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      document.getElementById('hero-play-btn')?.focus();
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      document.getElementById(`dock-tile-${dockApps.length - 1}`)?.focus();
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      document.getElementById('grid-tile-0')?.focus();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Focused dock app label */}
+            <div className="mt-2 h-5 text-center text-[13px] font-medium text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+              {focusedLabel && prefs.showLabels ? focusedLabel : ''}
+            </div>
+          </section>
+        </div>
+
+        {/* App Grid — shares exact --edge-content and --tile-gap with Dock tiles */}
+        <section aria-label="All apps" className="launcher-edge-content pt-1 pb-20">
+          {folderEntries.length === 0 && gridApps.length === 0 ? (
+            <div className="py-12 text-center text-[14px] text-white/75">
+              No more apps. Right-click a dock app to manage it, or unhide apps in Settings.
+            </div>
+          ) : (
+            <div className={`launcher-tile-gap grid ${gridColsClass} gap-y-5`}>
+              {folderEntries.map(([name, pkgs], idx) => (
+                <AppTile
+                  key={`folder-${name}`}
+                  tileId={`grid-tile-${idx}`}
+                  special={{
+                    label: name,
+                    icon: 'folder',
+                    colors: gradientFor(`folder-${name}`),
+                    count: pkgs.length,
+                  }}
+                  showLabels={prefs.showLabels}
+                  onFocus={(label, viaKeyboard, el) => {
+                    playFocusSound(prefs.focusSounds);
+                    setFocusedLabel(label);
+                    if (viaKeyboard) ensureTileVisible(el);
+                  }}
+                  onClick={() => {
+                    playSelectSound(prefs.focusSounds);
+                    setOverlay({ type: 'folder', name });
+                  }}
+                  onContextMenu={() => openFolderMenu(name)}
+                />
+              ))}
+
+              {gridApps.map((app, i) => {
+                const idx = folderEntries.length + i;
+                return (
+                  <AppTile
+                    key={app.id}
+                    tileId={`grid-tile-${idx}`}
+                    app={app}
+                    showLabels={prefs.showLabels}
+                    onFocus={(label, viaKeyboard, el) => {
+                      playFocusSound(prefs.focusSounds);
+                      setFocusedLabel(label);
+                      if (viaKeyboard) ensureTileVisible(el);
+                    }}
+                    onClick={() => handleLaunchApp(app)}
+                    onContextMenu={() => openAppMenu(app, false)}
+                    onKeyDown={(e) => {
+                      const cols = prefs.appsPerRow;
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        document.getElementById(`grid-tile-${idx + 1}`)?.focus();
+                      } else if (e.key === 'ArrowLeft' && idx > 0) {
+                        e.preventDefault();
+                        document.getElementById(`grid-tile-${idx - 1}`)?.focus();
+                      } else if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        document.getElementById(`grid-tile-${idx + cols}`)?.focus();
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (idx - cols >= 0) {
+                          document.getElementById(`grid-tile-${idx - cols}`)?.focus();
+                        } else {
+                          const targetCol = Math.min(idx, dockApps.length);
+                          document.getElementById(`dock-tile-${targetCol}`)?.focus();
+                        }
+                      }
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Overlays */}
+      {overlay?.type === 'control' && (
+        <ControlCenter
+          clockText={clockText}
+          profile={activeProfile}
+          prefs={prefs}
+          networkStatus={networkStatus}
+          sleepLabel={sleepLabel}
+          onClose={() => setOverlay(null)}
+          onSleepNow={() => setOverlay({ type: 'sleep' })}
+          onToggleDnd={() => {
+            updatePrefs({ dndEnabled: !prefs.dndEnabled });
+            showToast(prefs.dndEnabled ? 'Do Not Disturb off' : 'Do Not Disturb on');
+          }}
+          onCycleSleepTimer={cycleSleepTimer}
+          onVolumeChange={(val) => updatePrefs({ volume: val })}
+          onOpenProfiles={() => setOverlay({ type: 'profiles' })}
+          onOpenSources={() => setOverlay({ type: 'sources' })}
+          onOpenSwitcher={() => setOverlay({ type: 'switcher' })}
+          onOpenScreensaver={() => setOverlay({ type: 'screensaver' })}
+          onOpenSettings={() => setOverlay({ type: 'settings', category: null })}
+          onOpenSettingsCategory={(category: SettingsCategory) =>
+            setOverlay({ type: 'settings', category })
+          }
+          onOpenSearch={() => setOverlay({ type: 'search' })}
+        />
+      )}
+
+      {overlay?.type === 'search' && (
+        <SearchOverlay
+          apps={visibleApps}
+          showLabels={prefs.showLabels}
+          onClose={() => setOverlay(null)}
+          onLaunchApp={handleLaunchApp}
+          onNotify={showToast}
+        />
+      )}
+
+      {overlay?.type === 'settings' && (
+        <SettingsScreen
+          category={overlay.category}
+          prefs={prefs}
+          profiles={profiles}
+          hiddenCount={hiddenPkgs.length}
+          sleepLabel={sleepLabel}
+          networkStatus={networkStatus}
+          onSelectCategory={(cat) => setOverlay({ type: 'settings', category: cat })}
+          onUpdatePrefs={updatePrefs}
+          onCycleSleep={cycleSleepTimer}
+          onSleepNow={() => setOverlay({ type: 'sleep' })}
+          onResetDock={() => {
+            setDockPkgs([]);
+            saveDockPackages(prefs.activeProfileId, []);
+            showToast('Dock reset to default apps');
+          }}
+          onUnhideAll={() => {
+            setHiddenPkgs([]);
+            saveHiddenPackages(prefs.activeProfileId, []);
+            showToast('All apps unhidden');
+          }}
+          onAddProfile={() => setPrompt({ kind: 'new-profile' })}
+          onSwitchProfile={(p) => {
+            updatePrefs({ activeProfileId: p.id });
+            showToast(`Welcome, ${p.name}`);
+          }}
+          onEditTmdbKey={() => setPrompt({ kind: 'tmdb-key' })}
+          onStartScreensaver={() => setOverlay({ type: 'screensaver' })}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'profiles' && (
+        <ProfilesOverlay
+          profiles={profiles}
+          activeId={activeProfile.id}
+          onSelect={(p) => {
+            updatePrefs({ activeProfileId: p.id });
+            showToast(`Welcome, ${p.name}`);
+            setOverlay(null);
+          }}
+          onAdd={() => setPrompt({ kind: 'new-profile' })}
+          onDelete={(p) => {
+            const next = profiles.filter((x) => x.id !== p.id);
+            if (next.length === 0) return;
+            setProfiles(next);
+            saveProfiles(next);
+            if (prefs.activeProfileId === p.id) {
+              updatePrefs({ activeProfileId: next[0].id });
+            }
+          }}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'switcher' && (
+        <SwitcherOverlay
+          recents={recentApps}
+          showLabels={prefs.showLabels}
+          onLaunch={handleLaunchApp}
+          onRemoveRecent={(pkg) => {
+            const next = recents.filter((p) => p !== pkg);
+            setRecents(next);
+            saveRecents(next);
+          }}
+          onClearAll={() => {
+            setRecents([]);
+            saveRecents([]);
+          }}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'sources' && (
+        <SourcesOverlay
+          onOpenDisplaySettings={() => setOverlay({ type: 'settings', category: 'Picture' })}
+          onOpenSettings={() => setOverlay({ type: 'settings', category: null })}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'folder' && (
+        <FolderOverlay
+          name={overlay.name}
+          apps={(folders[overlay.name] ?? [])
+            .map((pkg) => visibleApps.find((a) => a.packageName === pkg))
+            .filter((a): a is TvApp => Boolean(a))}
+          showLabels={prefs.showLabels}
+          onLaunch={handleLaunchApp}
+          onRemoveFromFolder={removeAppFromFolder}
+          onDeleteFolder={() => {
+            const next = { ...folders };
+            delete next[overlay.name];
+            setFolders(next);
+            saveFolders(next);
+            setOverlay(null);
+          }}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'app-info' && (
+        <AppInfoModal
+          app={overlay.app}
+          onLaunch={() => handleLaunchApp(overlay.app)}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'app-launch' && (
+        <AppLaunchOverlay app={overlay.app} onClose={() => setOverlay(null)} />
+      )}
+
+      {overlay?.type === 'file-manager' && (
+        <FileManagerOverlay
+          onPlayFeatured={(item) => setOverlay({ type: 'player', item })}
+          onNotify={showToast}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'player' && (
+        <PlayerOverlay
+          item={overlay.item}
+          volume={prefs.volume}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'screensaver' && (
+        <ScreensaverOverlay
+          items={featured}
+          clockText={clockText}
+          styleMode={prefs.screensaverStyle}
+          onExit={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.type === 'sleep' && (
+        <div
+          className="fixed inset-0 z-[95] flex cursor-pointer items-center justify-center bg-black text-white/35 text-[13px]"
+          onClick={() => setOverlay(null)}
+          onKeyDown={() => setOverlay(null)}
+          tabIndex={0}
+          role="button"
+          aria-label="Wake from sleep"
+        >
+          Click or press Escape to wake
+        </div>
+      )}
+
+      {contextMenu && (
+        <ContextMenuModal menu={contextMenu} onClose={() => setContextMenu(null)} />
+      )}
+
+      {prompt?.kind === 'new-profile' && (
+        <InputModal
+          title="New Profile"
+          placeholder="Profile name"
+          confirmLabel="Add"
+          onCancel={() => setPrompt(null)}
+          onConfirm={(name) => {
+            const clean = name.trim() || `Profile ${profiles.length + 1}`;
+            const nextProfile: Profile = {
+              id: `p${Date.now()}`,
+              name: clean,
+              color: AVATAR_COLORS[profiles.length % AVATAR_COLORS.length],
+            };
+            const next = [...profiles, nextProfile];
+            setProfiles(next);
+            saveProfiles(next);
+            setPrompt(null);
+            showToast(`Added profile ${clean}`);
+          }}
+        />
+      )}
+
+      {prompt?.kind === 'new-folder' && (
+        <InputModal
+          title="New Folder"
+          placeholder="Folder name"
+          confirmLabel="Create"
+          onCancel={() => setPrompt(null)}
+          onConfirm={(name) => {
+            const clean = name.trim() || 'Folder';
+            addAppToFolder(clean, prompt.appPkg);
+            setPrompt(null);
+            showToast(`Created folder ${clean}`);
+          }}
+        />
+      )}
+
+      {prompt?.kind === 'tmdb-key' && (
+        <InputModal
+          title="TMDB API Key"
+          description="Optional. With your own free TMDB key, the Top Shelf shows trending movie and TV backdrops. Leave empty to use the built-in catalogue."
+          placeholder="Paste your TMDB API key"
+          initialValue={prefs.tmdbApiKey}
+          confirmLabel="Save"
+          onCancel={() => setPrompt(null)}
+          onConfirm={(val) => {
+            updatePrefs({ tmdbApiKey: val.trim() });
+            setPrompt(null);
+            showToast(
+              val.trim()
+                ? 'TMDB key saved — loading trending posters'
+                : 'TMDB key cleared'
+            );
+          }}
+        />
+      )}
+
+      {/* Subtle Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="glass-pill-menu pointer-events-none fixed bottom-7 left-1/2 z-[100] -translate-x-1/2 rounded-full px-5 py-2.5 text-[13px] font-medium text-white"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

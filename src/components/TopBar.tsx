@@ -1,0 +1,79 @@
+import React from 'react';
+import { Profile } from '../types';
+import { Icon } from './Icon';
+
+interface TopBarProps {
+  clockText: string;
+  profile: Profile;
+  accentColor: string;
+  onSearch: () => void;
+  onControlCenter: () => void;
+  onSwitchProfile: () => void;
+}
+
+/**
+ * Top bar aligned to --edge-outer matching APL-Launcher:
+ * circular glass Search button top-left, tabular clock + profile avatar pill top-right.
+ */
+export const TopBar: React.FC<TopBarProps> = ({
+  clockText,
+  profile,
+  accentColor,
+  onSearch,
+  onControlCenter,
+  onSwitchProfile,
+}) => {
+  const initial = (profile.name.trim()[0] || 'S').toUpperCase();
+
+  return (
+    <header className="launcher-edge-outer pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between pt-6">
+      <button
+        type="button"
+        id="nav-search"
+        aria-label="Search apps"
+        onClick={onSearch}
+        className="pointer-events-auto glass-dark glass-circle-interactive flex h-11 w-11 items-center justify-center rounded-full text-white transition-all duration-200 cursor-pointer shrink-0"
+      >
+        <Icon name="search" size={19} />
+      </button>
+
+      <button
+        type="button"
+        id="nav-clock-pill"
+        aria-label={`Profile ${profile.name}. Click for Control Center, right-click to switch profile.`}
+        onClick={onControlCenter}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onSwitchProfile();
+        }}
+        className="pointer-events-auto glass-dark flex items-center gap-3 rounded-full py-1.5 pl-4 pr-1.5 text-white transition-all duration-200 hover:scale-[1.05] focus-visible:scale-[1.05] focus:outline-none cursor-pointer shrink-0"
+        onMouseEnter={(e) => {
+          e.currentTarget.style.backgroundColor = accentColor;
+          e.currentTarget.style.borderColor = 'rgba(255,255,255,0.48)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.backgroundColor = '';
+          e.currentTarget.style.borderColor = '';
+        }}
+        onFocus={(e) => {
+          e.currentTarget.style.backgroundColor = accentColor;
+          e.currentTarget.style.borderColor = 'rgba(255,255,255,0.48)';
+        }}
+        onBlur={(e) => {
+          e.currentTarget.style.backgroundColor = '';
+          e.currentTarget.style.borderColor = '';
+        }}
+      >
+        <span className="tabular-nums text-[15px] font-semibold tracking-[-0.01em] whitespace-nowrap">
+          {clockText}
+        </span>
+        <span
+          className="flex h-8 w-8 items-center justify-center rounded-full text-[13px] font-bold text-white ring-1 ring-white/25"
+          style={{ backgroundColor: profile.color }}
+        >
+          {initial}
+        </span>
+      </button>
+    </header>
+  );
+};

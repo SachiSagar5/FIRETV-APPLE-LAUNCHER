@@ -1,0 +1,427 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Manrope", "Plus Jakarta Sans", sans-serif;
+}
+
+:root {
+  /* Single shared spacing grid aligned like APL-Launcher / tvOS — generous card widths */
+  --edge-outer: 20px;
+  --dock-pad-x: 14px;
+  --dock-pad-y: 14px;
+  --edge-content: calc(var(--edge-outer) + var(--dock-pad-x));
+  --tile-gap: 14px;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --edge-outer: 28px;
+    --dock-pad-x: 18px;
+    --dock-pad-y: 16px;
+    --edge-content: calc(var(--edge-outer) + var(--dock-pad-x));
+    --tile-gap: 18px;
+  }
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: -0.006em;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.024em;
+  }
+}
+
+/* Shared alignment helpers so Top Bar, Top Shelf, Dock, and Grid share exact edges */
+.launcher-edge-outer {
+  padding-left: var(--edge-outer);
+  padding-right: var(--edge-outer);
+}
+
+.launcher-edge-content {
+  padding-left: var(--edge-content);
+  padding-right: var(--edge-content);
+}
+
+.launcher-dock-pad {
+  padding: var(--dock-pad-y) var(--dock-pad-x);
+}
+
+.launcher-tile-gap {
+  gap: var(--tile-gap);
+}
+
+/* Liquid Glass Dock — multi-layer frosted optical refraction matching tvOS 26 / APL-Launcher */
+.glass-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(218, 226, 242, 0.14) 48%,
+    rgba(190, 202, 226, 0.12) 100%
+  );
+  backdrop-filter: blur(40px) saturate(185%);
+  -webkit-backdrop-filter: blur(40px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    0 26px 60px rgba(0, 0, 0, 0.48),
+    0 6px 18px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.theme-light .glass-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(242, 246, 252, 0.56) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 24px 52px rgba(15, 23, 42, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Frosted dark glass (Top Bar pills, Control Center panel) */
+.glass-dark {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 30, 40, 0.62) 0%,
+    rgba(16, 18, 26, 0.58) 100%
+  );
+  backdrop-filter: blur(36px) saturate(170%);
+  -webkit-backdrop-filter: blur(36px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+/* Light translucent glass pill (Settings / Control Center buttons) */
+.glass-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.20) 0%,
+    rgba(225, 232, 248, 0.13) 100%
+  );
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.glass-pill-menu {
+  background: rgba(20, 22, 30, 0.84);
+  backdrop-filter: blur(40px) saturate(165%);
+  -webkit-backdrop-filter: blur(40px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    0 32px 72px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+.glass-pill-interactive:hover,
+.glass-pill-interactive:focus-visible {
+  background: #ffffff;
+  color: #111116;
+  border-color: #ffffff;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.34);
+  transform: scale(1.028);
+  outline: none;
+}
+
+.glass-circle-interactive:hover,
+.glass-circle-interactive:focus-visible {
+  background: #ffffff;
+  color: #111116;
+  border-color: #ffffff;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  transform: scale(1.09);
+  outline: none;
+}
+
+/* Reduced animations toggle */
+.no-animations *,
+.no-animations *::before,
+.no-animations *::after {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+/* Subtle tvOS Top Shelf Ken Burns drift */
+@keyframes ken-burns {
+  0% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1.09);
+  }
+}
+
+.animate-ken-burns {
+  animation: ken-burns 18s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+/* Control Center slide-in */
+@keyframes panel-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(44px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-panel-in {
+  animation: panel-slide-in 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Hero title transition */
+@keyframes hero-title-rise {
+  from {
+    opacity: 0.25;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-hero-title {
+  animation: hero-title-rise 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Overlay fade */
+@keyframes overlay-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-overlay-in {
+  animation: overlay-fade 190ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Refined Control Center volume slider */
+input[type="range"].tv-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  outline: none;
+}
+
+input[type="range"].tv-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].tv-slider::-webkit-slider-thumb:hover,
+input[type="range"].tv-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+input[type="range"].tv-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Apple tvOS spring easing & card switch animation system */
+:root {
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-apple-spring: cubic-bezier(0.18, 0.89, 0.32, 1.15);
+}
+
+/* Smooth directional Top Shelf card switch (title + metadata) */
+@keyframes hero-slide-next {
+  0% {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0) scale(0.985);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes hero-slide-prev {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0) scale(0.985);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+.animate-hero-next {
+  animation: hero-slide-next 520ms var(--ease-apple) both;
+}
+
+.animate-hero-prev {
+  animation: hero-slide-prev 520ms var(--ease-apple) both;
+}
+
+/* Diagonal specular sheen sweep on tvOS card focus */
+@keyframes apple-sheen-sweep {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate3d(175%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-sheen-sweep {
+  animation: apple-sheen-sweep 700ms var(--ease-apple) forwards;
+}
+
+/* Smooth card-to-fullscreen launch reveal */
+@keyframes apple-card-launch {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes apple-badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translate3d(0, 18px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+.animate-apple-launch {
+  animation: apple-card-launch 360ms var(--ease-apple) both;
+}
+
+.animate-apple-badge {
+  animation: apple-badge-pop 460ms var(--ease-apple) both;
+}
+
+/* Smooth staggered card entrance for Folders / Search / Grid overlays */
+@keyframes apple-card-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-apple-card-in {
+  animation: apple-card-in 380ms var(--ease-apple) both;
+}
+
+/* Smooth App Switcher card dismissal */
+@keyframes apple-card-dismiss {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -140px, 0) scale(0.82);
+  }
+}
+
+.animate-card-dismiss {
+  animation: apple-card-dismiss 280ms var(--ease-apple) forwards;
+}
+
+/* Subtle tvOS card deck horizontal transition feel */
+.apple-deck-stage {
+  perspective: 1400px;
+  perspective-origin: 50% 45%;
+}
+
+.apple-deck-card {
+  transition:
+    transform 500ms var(--ease-apple),
+    opacity 420ms var(--ease-apple),
+    filter 420ms var(--ease-apple),
+    box-shadow 420ms var(--ease-apple);
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ken-burns,
+  .animate-panel-in,
+  .animate-hero-title,
+  .animate-hero-next,
+  .animate-hero-prev,
+  .animate-sheen-sweep,
+  .animate-apple-launch,
+  .animate-apple-badge,
+  .animate-apple-card-in,
+  .animate-card-dismiss,
+  .animate-overlay-in {
+    animation: none !important;
+  }
+
+  .apple-deck-card {
+    transition: opacity 150ms ease !important;
+  }
+}
+
